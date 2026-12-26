@@ -30,7 +30,7 @@ for arg in "$@"; do
     --uninstall) MODE="uninstall" ;;
     --no-desktop-icon) CREATE_DESKTOP_ICON=0 ;;
     -h|--help)
-      sed -n '2,11p' "$0" | sed -E 's/^# ?//'
+      awk 'NR > 1 { if ($0 ~ /^#/) { sub(/^# ?/, ""); print } else { exit } }' "$0"
       exit 0
       ;;
     *)

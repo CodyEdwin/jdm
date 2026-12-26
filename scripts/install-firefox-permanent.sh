@@ -5,9 +5,10 @@
 #   1. Unsigned local archive (default) into Firefox Developer Edition, Nightly or ESR.
 #      These builds honour xpinstall.signatures.required=false, which this script sets in
 #      <profile>/user.js alongside the sideloaded extensions/jdm@codyedwin.dev.xpi.
-#      Standard release Firefox refuses unsigned add-ons and is rejected by the --firefox-bin check.
+#      Standard release Firefox refuses unsigned add-ons; --firefox-bin is required for unsigned
+#      installs so the script can reject such builds (unless --force-unsupported is given explicitly).
 #   2. A Mozilla-signed XPI (from AMO unlisted signing) with --signed. No security prefs are changed,
-#      so this also works on standard release Firefox.
+#      so this also works on standard release Firefox (--firefox-bin is optional then).
 #
 # Usage:
 #   scripts/install-firefox-permanent.sh --profile <profile-dir> [options]
@@ -16,9 +17,11 @@
 # Options:
 #   --profile <dir>         Firefox profile directory (find it at about:support → Profile Folder).
 #   --xpi <file>            Extension archive. Default: dist/jdm-firefox-<version>.zip from manifest.
-#   --firefox-bin <path>    Firefox binary used to check unsigned-addon support (recommended).
+#   --firefox-bin <path>    Firefox binary; required for unsigned installs to verify Developer
+#                           Edition/ESR/Nightly support (optional for --signed and --uninstall).
 #   --signed                The XPI is Mozilla-signed; do not disable signature checks.
-#   --force-unsupported     Proceed on a standard Firefox release even though unsigned add-ons are blocked.
+#   --force-unsupported     Skip the --firefox-bin requirement / proceed on a standard release even
+#                           though unsigned add-ons are blocked there.
 #   --backup-dir <dir>      Where to store backups of touched files (default under ~/.local/share/jdm/backups).
 #   --uninstall             Remove the XPI and script-managed prefs block from the profile.
 #   --dry-run               Print actions without changing files.
@@ -47,19 +50,27 @@ DRY_RUN=0
 BACKUP_DIR="${JDM_BACKUP_DIR:-$HOME/.local/share/jdm/backups/firefox-$(date +%Y%m%d-%H%M%S)}"
 
 usage() {
-  sed -n '2,29p' "$0" | sed -E 's/^# ?//'
+  awk 'NR > 1 { if ($0 ~ /^#/) { sub(/^# ?/, ""); print } else { exit } }' "$0"
+}
+
+set_value_opt() {
+  # $1 = option name, $2 = candidate value
+  if [ -z "${2:-}" ] || [ "${2#-}" != "$2" ]; then
+    echo "error: option $1 requires a value (non-empty and not starting with '-')." >&2
+    exit 2
+  fi
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --profile) PROFILE="${2:-}"; shift 2 ;;
-    --profile=*) PROFILE="${1#*=}"; shift ;;
-    --xpi) XPI="${2:-}"; shift 2 ;;
-    --xpi=*) XPI="${1#*=}"; shift ;;
-    --firefox-bin) FIREFOX_BIN="${2:-}"; shift 2 ;;
-    --firefox-bin=*) FIREFOX_BIN="${1#*=}"; shift ;;
-    --backup-dir) BACKUP_DIR="${2:-}"; shift 2 ;;
-    --backup-dir=*) BACKUP_DIR="${1#*=}"; shift ;;
+    --profile) set_value_opt "$1" "${2:-}"; PROFILE="$2"; shift 2 ;;
+    --profile=*) PROFILE="${1#*=}"; set_value_opt "--profile" "$PROFILE"; shift ;;
+    --xpi) set_value_opt "$1" "${2:-}"; XPI="$2"; shift 2 ;;
+    --xpi=*) XPI="${1#*=}"; set_value_opt "--xpi" "$XPI"; shift ;;
+    --firefox-bin) set_value_opt "$1" "${2:-}"; FIREFOX_BIN="$2"; shift 2 ;;
+    --firefox-bin=*) FIREFOX_BIN="${1#*=}"; set_value_opt "--firefox-bin" "$FIREFOX_BIN"; shift ;;
+    --backup-dir) set_value_opt "$1" "${2:-}"; BACKUP_DIR="$2"; shift 2 ;;
+    --backup-dir=*) BACKUP_DIR="${1#*=}"; set_value_opt "--backup-dir" "$BACKUP_DIR"; shift ;;
     --signed) SIGNED=1; shift ;;
     --force-unsupported) FORCE_UNSUPPORTED=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -93,43 +104,101 @@ run() {
   fi
 }
 
-# Refuse to modify a profile that is currently in use (Firefox keeps a lock symlink with the PID).
+# Refuse to modify a profile that is currently in use. On Linux Firefox's `lock` symlink target is
+# "<ip>:+<pid>" (older builds may use "host:+pid", "ip:pid" or just the PID).
 if [ "$DRY_RUN" != "1" ] && [ -L "$PROFILE/lock" ]; then
   LOCK_TARGET="$(readlink "$PROFILE/lock" 2>/dev/null || true)"
-  if [ -n "$LOCK_TARGET" ] && kill -0 "$LOCK_TARGET" 2>/dev/null; then
-    echo "error: this profile is currently in use by Firefox (PID $LOCK_TARGET). Close Firefox and run again." >&2
+  LOCK_PID=""
+  if printf '%s' "$LOCK_TARGET" | grep -Eq '^[0-9]+$'; then
+    LOCK_PID="$LOCK_TARGET"
+  elif printf '%s' "$LOCK_TARGET" | grep -Eq '^.*\+[0-9]+$'; then
+    LOCK_PID="${LOCK_TARGET##*+}"
+  elif printf '%s' "$LOCK_TARGET" | grep -Eq '^[^:]*:[0-9]+$'; then
+    LOCK_PID="${LOCK_TARGET##*:}"
+  fi
+  if [ -z "$LOCK_PID" ]; then
+    echo "error: profile has a lock ('$LOCK_TARGET') whose owner PID cannot be verified. Close Firefox (or remove a stale lock symlink) and run again." >&2
     exit 1
+  elif kill -0 "$LOCK_PID" 2>/dev/null; then
+    echo "error: this profile is currently in use by Firefox (PID $LOCK_PID, lock target '$LOCK_TARGET'). Close Firefox and run again." >&2
+    exit 1
+  else
+    echo "  Note: ignoring stale profile lock for non-running PID $LOCK_PID." >&2
   fi
 fi
 
+ensure_regular_user_js() {
+  if [ -L "$USER_JS" ]; then
+    echo "error: $USER_JS is a symlink. The installer will not replace it; use a regular user.js file or manage the JDM prefs block manually." >&2
+    exit 1
+  fi
+}
+
+validate_prefs_block() {
+  [ -f "$USER_JS" ] || return 0
+  local begins ends begin_line end_line
+  begins="$(grep -cF "$BLOCK_BEGIN" "$USER_JS" || true)"
+  ends="$(grep -cF "$BLOCK_END" "$USER_JS" || true)"
+  if [ "$begins" != "$ends" ] || [ "$begins" -gt 1 ]; then
+    echo "error: $USER_JS has a malformed or duplicated JDM prefs block ($begins BEGIN, $ends END marker(s)). Fix it manually and run again." >&2
+    exit 1
+  fi
+  if [ "$begins" = "1" ]; then
+    begin_line="$(grep -nF "$BLOCK_BEGIN" "$USER_JS" | head -n 1 | cut -d: -f1)"
+    end_line="$(grep -nF "$BLOCK_END" "$USER_JS" | head -n 1 | cut -d: -f1)"
+    if [ "$begin_line" -gt "$end_line" ]; then
+      echo "error: $USER_JS has an END marker before its BEGIN marker. Fix it manually and run again." >&2
+      exit 1
+    fi
+  fi
+}
+
 backup_touched_files() {
   if [ "$DRY_RUN" = "1" ]; then
-    echo "  [dry-run] would back up user.js, prefs.js, extensions.json and any existing JDM XPI to $BACKUP_DIR"
+    echo "  [dry-run] would back up user.js, prefs.js, extensions.json and any existing JDM XPI (owner-only) to $BACKUP_DIR"
     return
   fi
-  mkdir -p "$BACKUP_DIR"
-  for name in user.js prefs.js extensions.json; do
-    if [ -f "$PROFILE/$name" ]; then
-      cp -p "$PROFILE/$name" "$BACKUP_DIR/$name"
+  # Backups can contain profile metadata, so keep the directory 0700 and files 0600.
+  (
+    umask 077
+    mkdir -p "$BACKUP_DIR"
+    chmod 700 "$BACKUP_DIR"
+    for name in user.js prefs.js extensions.json; do
+      if [ -f "$PROFILE/$name" ]; then
+        cp -p "$PROFILE/$name" "$BACKUP_DIR/$name"
+        chmod 600 "$BACKUP_DIR/$name"
+      fi
+    done
+    if [ -f "$TARGET_XPI" ]; then
+      cp -p "$TARGET_XPI" "$BACKUP_DIR/$ADDON_ID.xpi"
+      chmod 600 "$BACKUP_DIR/$ADDON_ID.xpi"
     fi
-  done
-  if [ -f "$TARGET_XPI" ]; then
-    cp -p "$TARGET_XPI" "$BACKUP_DIR/$ADDON_ID.xpi"
-  fi
+  )
   echo "  Backup of touched files: $BACKUP_DIR"
 }
 
 strip_prefs_block() {
   [ -f "$USER_JS" ] || return 0
-  awk -v b="$BLOCK_BEGIN" -v e="$BLOCK_END" '
+  ensure_regular_user_js
+  validate_prefs_block
+  local tmp
+  tmp="$(mktemp "$(dirname "$USER_JS")/.user.js.jdm-tmp.XXXXXX")"
+  if ! awk -v b="$BLOCK_BEGIN" -v e="$BLOCK_END" '
     $0 == b { skip = 1; next }
     $0 == e { skip = 0; next }
     !skip { print }
-  ' "$USER_JS" > "$USER_JS.jdm-tmp"
-  mv "$USER_JS.jdm-tmp" "$USER_JS"
+  ' "$USER_JS" > "$tmp"; then
+    rm -f "$tmp"
+    echo "error: could not rewrite $USER_JS." >&2
+    exit 1
+  fi
+  chmod --reference="$USER_JS" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+  mv -f "$tmp" "$USER_JS"
 }
 
 write_prefs_block() {
+  ensure_regular_user_js
+  validate_prefs_block
   strip_prefs_block
   {
     if [ -s "$USER_JS" ]; then echo; fi
@@ -142,7 +211,19 @@ write_prefs_block() {
 }
 
 check_firefox_bin() {
-  [ -n "$FIREFOX_BIN" ] || return 0
+  if [ -z "$FIREFOX_BIN" ]; then
+    if [ "$SIGNED" = "1" ]; then
+      return 0
+    fi
+    if [ "$FORCE_UNSUPPORTED" = "1" ]; then
+      echo "  warning: no --firefox-bin supplied; skipping the build check because --force-unsupported was given." >&2
+      return 0
+    fi
+    echo "error: --firefox-bin is required for unsigned installs so the script can verify Firefox Developer Edition, Nightly or ESR support." >&2
+    echo "       Pass --firefox-bin /path/to/firefox, or use --signed for a Mozilla-signed XPI." >&2
+    echo "       (--force-unsupported writes the files without that check.)" >&2
+    exit 1
+  fi
   if [ ! -x "$FIREFOX_BIN" ]; then
     echo "error: --firefox-bin is not executable: $FIREFOX_BIN" >&2
     exit 2
@@ -167,6 +248,10 @@ check_firefox_bin() {
 
 if [ "$UNINSTALL" = "1" ]; then
   echo "Removing JDM extension from profile: $PROFILE"
+  if [ -f "$USER_JS" ] && grep -qF "$BLOCK_BEGIN" "$USER_JS"; then
+    ensure_regular_user_js
+    validate_prefs_block
+  fi
   backup_touched_files
   if [ -f "$TARGET_XPI" ]; then
     run rm -f "$TARGET_XPI"
@@ -208,6 +293,11 @@ echo "Installing JDM Firefox extension $MANIFEST_VERSION"
 echo "  Archive: $XPI"
 echo "  Profile: $PROFILE"
 check_firefox_bin
+if [ "$SIGNED" != "1" ]; then
+  # Fail before copying anything if the profile's user.js cannot be updated safely.
+  ensure_regular_user_js
+  validate_prefs_block
+fi
 backup_touched_files
 run mkdir -p "$EXT_DIR"
 run cp -f "$XPI" "$TARGET_XPI"

@@ -109,7 +109,7 @@ Mozilla permits unsigned add-ons permanently in Firefox Developer Edition, Night
   --firefox-bin /path/to/firefox-developer-edition/firefox
 ```
 
-Find `<profile>` at `about:support` → **Profile Folder**. The script backs up the files it touches, copies the XPI to `<profile>/extensions/jdm@codyedwin.dev.xpi`, sets the required `user.js` preferences (`xpinstall.signatures.required=false`, whitelist off, sideload auto-disable off), refuses standard Firefox release binaries, and refuses a profile that is in use. Restart that Firefox: the extension is installed permanently (`location: app-profile`) and survives every restart. Undo with `--uninstall`; preview with `--dry-run`.
+Find `<profile>` at `about:support` → **Profile Folder**. For unsigned archives the script requires `--firefox-bin` and refuses standard Firefox release binaries; it also refuses a profile that is in use (including Firefox's `IP:+PID` lock format), unverifiable locks, symlinked `user.js` and malformed/duplicated prefs blocks before changing anything. The script backs up the files it touches with owner-only permissions, copies the XPI to `<profile>/extensions/jdm@codyedwin.dev.xpi`, and sets the required `user.js` preferences (`xpinstall.signatures.required=false`, whitelist off, sideload auto-disable off). Restart that Firefox: the extension is installed permanently (`location: app-profile`) and survives every restart. Undo with `--uninstall`; preview with `--dry-run`.
 
 > **On the current machine:** JDM's setup uses `/opt/firefox-developer-edition` (163.0b7) through `/usr/local/bin/firefox-jdm` (also wired as `firefox` and the desktop/menu launcher) with the existing profile, which was backed up first under `~/.local/share/jdm/backups/`. The extension is installed permanently there.
 
@@ -256,7 +256,7 @@ More detail — state machine, database schema, locking, redirect/header policy 
 | `npm run lint:extension` | Runs `web-ext lint` (0 errors, 0 warnings expected). |
 | `npm run build:extension` | Packages `dist/jdm-firefox-1.0.0.zip` (tests excluded). |
 | `npm run test:extension-e2e` | Optional real-Firefox end-to-end test (headless Firefox + geckodriver): installs the zip temporarily, pairs via the Options page, sends a URL from the popup, verifies automatic capture on `http://localhost` (HttpOnly cookie forwarded, exactly 4 range requests with `If-Range`, browser copy cancelled), the offline fallback and manual settings. Requires Firefox 142+ and `geckodriver` on `PATH`. |
-| `bash scripts/test-install-firefox-permanent.sh` | Offline self-test for the permanent Firefox installer using a temporary profile and fake Firefox binaries (7 checks; requires `dist/jdm-firefox-*.zip`). |
+| `bash scripts/test-install-firefox-permanent.sh` | Offline self-test for the permanent Firefox installer using a temporary profile and fake Firefox binaries (11 checks; requires `dist/jdm-firefox-*.zip`). |
 | `./scripts/generate-screenshots.sh` | Re-renders all README screenshots offscreen from the real Swing components. Requires a graphical session. |
 | `./scripts/build-release.sh` | Runs the full verification, packages the extension and writes `dist/` artifacts with `SHA256SUMS`. |
 | `./scripts/install-firefox-permanent.sh --help` | Permanently sideloads the extension into a Developer Edition/Nightly/ESR profile (or a signed XPI into any profile), with backups and `--uninstall`. |

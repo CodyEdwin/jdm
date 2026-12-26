@@ -36,9 +36,9 @@ Mozilla allows unsigned add-ons to be installed permanently only in Developer Ed
 What the script does:
 
 - Verifies the archive's manifest ID (`jdm@codyedwin.dev`) and version.
-- Refuses a standard release Firefox binary for an unsigned archive (override only with `--force-unsupported`, which will not make release Firefox load it).
-- Refuses to touch a profile currently in use (detects the profile `lock` PID).
-- Backs up `user.js`, `prefs.js`, `extensions.json` and any existing JDM XPI to `~/.local/share/jdm/backups/firefox-<timestamp>/`.
+- Requires `--firefox-bin` for unsigned archives and refuses a standard release Firefox binary (override only with `--force-unsupported`, which will not make release Firefox load it). `--firefox-bin` stays optional for `--signed` and `--uninstall`.
+- Refuses to touch a profile currently in use, handling Firefox's real Linux `lock` symlink format (`<ip>:+<pid>`, as well as bare PIDs and `<host>:<pid>`). A lock whose owner PID cannot be parsed fails closed; a stale lock for a non-running PID is ignored with a note. It also refuses a symlinked `user.js` or malformed/duplicated JDM marker blocks before modifying anything.
+- Backs up `user.js`, `prefs.js`, `extensions.json` and any existing JDM XPI to `~/.local/share/jdm/backups/firefox-<timestamp>/` (directory `0700`, files `0600` because backups contain profile metadata).
 - Copies the archive to `<profile>/extensions/jdm@codyedwin.dev.xpi`.
 - Adds a marked block to `<profile>/user.js`:
 
