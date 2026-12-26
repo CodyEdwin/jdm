@@ -272,7 +272,9 @@ public final class Jdm {
                 return 0;
             }
         } catch (IOException e) {
-            System.err.println("jdm: could not reach the running JDM instance at " + base + " (" + e.getMessage()
+            String detail = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            System.err.println("jdm: could not reach the running JDM instance at " + base + " (" + detail
                     + "). Is the desktop app open?");
             return 1;
         } catch (InterruptedException e) {
