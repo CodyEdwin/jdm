@@ -4,13 +4,13 @@ build:
 	./mvnw -q -B -DskipTests package
 
 run: build
-	java -jar target/jdm-1.0.0.jar
+	java -jar "$$(ls target/jdm-*.jar | head -n 1)"
 
 test:
 	./mvnw -B verify
 
 smoke: build
-	python3 scripts/smoke_e2e.py --jar target/jdm-1.0.0.jar
+	python3 scripts/smoke_e2e.py --jar "$$(ls target/jdm-*.jar | head -n 1)"
 
 extension-test:
 	npm run test:extension

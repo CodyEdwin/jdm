@@ -45,6 +45,7 @@ public final class HttpProbe {
             HttpResponse<InputStream> response = HttpSupport.send(client, "GET", uri, headers, RANGE_PROBE, null, timeout);
             int status = response.statusCode();
             try (InputStream body = response.body()) {
+                boolean malformedPartial = false;
                 if (status == 206) {
                     HttpSupport.ContentRange range = HttpSupport.parseContentRange(
                             HttpSupport.firstHeader(response, "Content-Range"));
@@ -52,6 +53,7 @@ public final class HttpProbe {
                         return fromResponse(response, range.total(), range.total() > 0);
                     }
                     // Malformed 206: fall through to HEAD for trustworthy metadata.
+                    malformedPartial = true;
                 } else if (status == 200) {
                     // The server ignored the range probe and started a full response; close it.
                     return fromResponse(response, HttpSupport.parseContentLength(response), false);
@@ -66,7 +68,7 @@ public final class HttpProbe {
                     return fromResponse(response, length >= 0 ? length : -1, false);
                 }
 
-                if (shouldTryHead(status)) {
+                if (malformedPartial || shouldTryHead(status)) {
                     ProbeResult head = tryHead(uri, headers);
                     if (head != null) {
                         return head;

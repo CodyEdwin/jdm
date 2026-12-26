@@ -8,7 +8,7 @@
     "test:extension": "node --test extension/test/*.test.js",
     "test:extension-e2e": "node scripts/extension_e2e.js",
     "lint:extension": "web-ext lint --source-dir extension --ignore-files \"test/**\" \"test\"",
-    "build:extension": "web-ext build --source-dir extension --ignore-files \"test/**\" \"test\" --artifacts-dir dist --filename jdm-firefox-1.0.0.zip --overwrite-dest"
+    "build:extension": "node scripts/build_extension.js"
   },
   "devDependencies": {
     "selenium-webdriver": "^4.55.0",

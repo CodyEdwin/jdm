@@ -49,6 +49,15 @@ public final class DownloadRepository implements AutoCloseable {
             st.execute("PRAGMA busy_timeout=5000");
         }
         createSchema();
+        restrictDatabaseFiles(dbFile);
+    }
+
+    /** Best-effort owner-only permissions for the database and SQLite's WAL/SHM sidecar files. */
+    public static void restrictDatabaseFiles(Path dbFile) {
+        dev.jdm.util.FilePermissions.ownerOnlyFile(dbFile);
+        dev.jdm.util.FilePermissions.ownerOnlyFile(dbFile.resolveSibling(dbFile.getFileName() + "-wal"));
+        dev.jdm.util.FilePermissions.ownerOnlyFile(dbFile.resolveSibling(dbFile.getFileName() + "-shm"));
+        dev.jdm.util.FilePermissions.ownerOnlyFile(dbFile.resolveSibling(dbFile.getFileName() + "-journal"));
     }
 
     private void createSchema() throws SQLException {

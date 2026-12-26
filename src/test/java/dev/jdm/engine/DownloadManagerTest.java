@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -18,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
@@ -110,9 +112,100 @@ class DownloadManagerTest {
 
             List<TestHttpServer.RecordedRequest> requests = server.requestsFor("/files/big.bin");
             assertEquals(5, requests.size(), "one probe plus four segment requests");
-            long segmentRequests = requests.stream()
-                    .filter(r -> r.range() != null && !r.range().equals("bytes=0-0")).count();
-            assertEquals(4, segmentRequests);
+            List<TestHttpServer.RecordedRequest> segmentRequests = requests.stream()
+                    .filter(r -> r.range() != null && !r.range().equals("bytes=0-0")).toList();
+            assertEquals(4, segmentRequests.size());
+            for (TestHttpServer.RecordedRequest segmentRequest : segmentRequests) {
+                assertEquals("\"test-etag-v1\"", segmentRequest.ifRange(),
+                        "every ranged request, including offset 0, must carry the strong validator");
+            }
+        }
+    }
+
+    @Test
+    void neverSendsWeakEtagsInIfRange() throws Exception {
+        byte[] data = TestHttpServer.pattern(600_000, 41);
+        try (TestHttpServer server = new TestHttpServer(data, "W/\"weak-etag-v1\"")) {
+            DownloadSnapshot queued = manager.enqueue(server.url("/files/weak-etag.bin"), null, null, null, null);
+            DownloadSnapshot done = awaitTerminal(queued.id());
+            assertEquals(DownloadStatus.COMPLETED, done.status(), done.error());
+            assertArrayEquals(data, Files.readAllBytes(Path.of(done.filePath())));
+            List<TestHttpServer.RecordedRequest> ranged = server.requestsFor("/files/weak-etag.bin").stream()
+                    .filter(r -> r.range() != null && !r.range().equals("bytes=0-0")).toList();
+            assertFalse(ranged.isEmpty());
+            for (TestHttpServer.RecordedRequest request : ranged) {
+                assertNull(request.ifRange(), "RFC 9110 forbids weak ETags in If-Range");
+            }
+        }
+    }
+
+    @Test
+    void entityChangeBetweenProbeAndFirstSegmentRequestsRestartsCleanly() throws Exception {
+        byte[] oldData = TestHttpServer.pattern(800_000, 42);
+        byte[] newData = TestHttpServer.pattern(800_000, 43);
+        try (TestHttpServer server = new TestHttpServer(oldData, "\"etag-auto-v1\"")) {
+            // Probe (#1) and the first worker (#2) see the old entity; from request #3 onward the
+            // server switches to a same-size new entity. Without If-Range on offset 0 a late worker
+            // would silently mix new bytes into the old file.
+            server.armChangingFlip(2, newData, "\"etag-auto-v2\"");
+            DownloadSnapshot queued = manager.enqueue(server.url("/changing/between.bin"), null, null, null, null);
+            DownloadSnapshot done = awaitTerminal(queued.id());
+            assertEquals(DownloadStatus.COMPLETED, done.status(), done.error());
+            assertEquals("\"etag-auto-v2\"", done.etag());
+            assertEquals(newData.length, done.size());
+            assertEquals(Hashing.sha256(newData), done.checksumSha256());
+            assertArrayEquals(newData, Files.readAllBytes(Path.of(done.filePath())));
+            assertNotEquals(Hashing.sha256(oldData), done.checksumSha256());
+            assertFalse(java.util.Arrays.equals(oldData, newData));
+            assertEquals(1, done.connectionCount(), "a range rejection mid-flight restarts as a single verified stream");
+        }
+    }
+
+    @Test
+    void chunkedReplacementBodyIsNotTruncatedToTheStaleProbedSize() throws Exception {
+        byte[] oldData = TestHttpServer.pattern(600_000, 44);
+        byte[] newData = TestHttpServer.pattern(900_000, 45);
+        try (TestHttpServer server = new TestHttpServer(oldData, "\"swap-v1\"")) {
+            // Probe (#1) reports the old 600 KB file without range support. Worker request #2 gets
+            // the replacement 900 KB entity as a chunked 200 response with no Content-Length.
+            server.armSwap(1, newData, "\"swap-v2\"", true);
+            DownloadSnapshot queued = manager.enqueue(server.url("/chunked-swap/replaced.bin"), null, null, null, null);
+            DownloadSnapshot done = awaitTerminal(queued.id());
+            assertEquals(DownloadStatus.COMPLETED, done.status(), done.error());
+            assertEquals(newData.length, done.size());
+            assertEquals("\"swap-v2\"", done.etag());
+            assertEquals(Hashing.sha256(newData), done.checksumSha256());
+            assertArrayEquals(newData, Files.readAllBytes(Path.of(done.filePath())));
+            assertEquals(4, server.requestsFor("/chunked-swap/replaced.bin").size(),
+                    "probe old, chunked replacement, re-probe new, full download of new");
+        }
+    }
+
+    @Test
+    void concurrentSameNameDownloadsNeverOverwriteEachOther() throws Exception {
+        reconfigure(c -> {
+            c.maxConcurrentDownloads = 2;
+            c.connectionsPerDownload = 2;
+        });
+        byte[] dataA = TestHttpServer.pattern(600_000, 46);
+        byte[] dataB = TestHttpServer.pattern(600_000, 47);
+        try (TestHttpServer serverA = new TestHttpServer(dataA, "\"collision-a\"");
+             TestHttpServer serverB = new TestHttpServer(dataB, "\"collision-b\"")) {
+            DownloadSnapshot first = manager.enqueue(serverA.url("/files/a.bin"), "collision.bin", null, null, null);
+            DownloadSnapshot second = manager.enqueue(serverB.url("/files/b.bin"), "collision.bin", null, null, null);
+            DownloadSnapshot doneFirst = awaitTerminal(first.id());
+            DownloadSnapshot doneSecond = awaitTerminal(second.id());
+            assertEquals(DownloadStatus.COMPLETED, doneFirst.status(), doneFirst.error());
+            assertEquals(DownloadStatus.COMPLETED, doneSecond.status(), doneSecond.error());
+            assertNotEquals(doneFirst.filePath(), doneSecond.filePath(),
+                    "two same-name downloads must never reserve or publish the same path");
+            assertEquals(Set.of("collision.bin", "collision (1).bin"),
+                    Set.of(Path.of(doneFirst.filePath()).getFileName().toString(),
+                            Path.of(doneSecond.filePath()).getFileName().toString()));
+            assertArrayEquals(dataA, Files.readAllBytes(Path.of(doneFirst.filePath())));
+            assertArrayEquals(dataB, Files.readAllBytes(Path.of(doneSecond.filePath())));
+            assertEquals(Hashing.sha256(dataA), Hashing.sha256(Path.of(doneFirst.filePath())));
+            assertEquals(Hashing.sha256(dataB), Hashing.sha256(Path.of(doneSecond.filePath())));
         }
     }
 

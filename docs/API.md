@@ -28,7 +28,7 @@ Authorization: Bearer <apiToken>
 { "error": "Unauthorized: missing or invalid JDM API token" }
 ```
 
-The API has no user accounts, sessions or cookies. Tokens never appear in responses or logs. Regenerate the token in JDM Settings; the API server rebinds with the new token when you save.
+The API has no user accounts, sessions or cookies. Tokens never appear in responses or logs. Regenerate the token in JDM Settings: the running server rotates its token **in place on the same socket** (no unbind/rebind), so the old token is rejected immediately and port-only conflicts cannot block revocation. Changing the port or enabling/disabling the API still rebinds or stops the listener.
 
 ## Endpoints
 
@@ -73,7 +73,7 @@ Request fields (unknown fields are ignored):
 | `url` | string | yes | Absolute `http://` or `https://` URL. Other schemes, missing hosts and malformed URLs return `400`. |
 | `filename` | string | no | Suggested name. Only the final path component is kept and sanitised. When provided it takes precedence over names discovered during probing. |
 | `directory` | string | no | Absolute or relative target folder. Defaults to the configured download folder. An existing non-directory path is rejected. Stored as an absolute, normalised path. |
-| `headers` | object | no | Extra request headers, e.g. `{"Cookie": "...", "Referer": "..."}`. Values are sanitised; restricted headers (Host, Content-Length, Connection, Upgrade, Expect, Transfer-Encoding, TE, Keep-Alive, Proxy-Connection, Accept-Encoding, HTTP2-Settings, `Sec-WebSocket-*`) are dropped. `Accept-Encoding: identity` is always enforced. Up to 64 headers, 8 KiB per value. |
+| `headers` | object | no | Extra request headers, e.g. `{"Cookie": "...", "Referer": "..."}`. Values are sanitised; restricted headers (Host, Content-Length, Connection, Upgrade, Expect, Transfer-Encoding, TE, Keep-Alive, Proxy-Connection, Accept-Encoding, HTTP2-Settings, `Sec-WebSocket-*`, and the engine-controlled `Range` / `If-Range`) are dropped. `Accept-Encoding: identity` is always enforced. Up to 64 headers, 8 KiB per value. |
 | `sha256` | string | no | Expected SHA-256 as 64 hex characters (case-insensitive). Also accepted under the alias `expectedSha256`. If the completed file does not match, the download fails, parts are discarded and no output file is left. |
 
 ```bash
@@ -257,4 +257,5 @@ ID                                    STATUS       SIZE        NAME
 - Only one JDM instance can bind a given port. If the port is taken, the desktop app shows **Browser bridge offline**; choose another port in Settings and re-pair the extension.
 - `open-folder` is intentionally not exposed over HTTP. Opening local files/folders is available only from the local desktop UI, reducing what a leaked token could do.
 - HTTP (not HTTPS) is used because the socket is loopback-only and the token authenticates every request. Do not expose the port through a proxy or port-forward.
-- Restarting the API server (port/token/enabled changes) is handled by the desktop app; the extension's failure fallback covers the brief downtime.
+- Token-only changes rotate credentials immediately on the existing socket. Port or enabled-state changes are handled by the desktop app (the new listener is created before the old one is closed for a port move; if the new port is busy, the old server and settings stay untouched). Saving unrelated settings never tries to rebind a failed API listener. The extension's failure fallback covers any brief downtime.
+- `headers` can carry authentication/session values; they are stored in `~/.jdm/jdm.db`, which is created with owner-only permissions (`0600`) on POSIX systems. Treat the data directory as sensitive.

@@ -52,6 +52,8 @@ public final class AppPaths {
 
     public void ensureDirectories() throws IOException {
         Files.createDirectories(home);
+        dev.jdm.util.FilePermissions.ownerOnlyDirectory(home);
         Files.createDirectories(partsDir());
+        dev.jdm.util.FilePermissions.ownerOnlyDirectory(partsDir());
     }
 }

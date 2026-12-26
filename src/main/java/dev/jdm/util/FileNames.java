@@ -159,16 +159,25 @@ public final class FileNames {
      * " (1)", " (2)", ... before the extension when needed. Does not create the file.
      */
     public static Path unique(Path directory, String fileName) {
+        return unique(directory, fileName, candidate -> false);
+    }
+
+    /**
+     * Like {@link #unique(Path, String)} but also skips candidates for which {@code alsoReserved}
+     * returns true. The engine uses this to avoid handing the same not-yet-created path to two
+     * concurrent downloads (the file only appears on disk at completion time).
+     */
+    public static Path unique(Path directory, String fileName, java.util.function.Predicate<Path> alsoReserved) {
         String safe = sanitize(fileName, "download");
         Path candidate = directory.resolve(safe);
-        if (!Files.exists(candidate)) {
+        if (!Files.exists(candidate) && !alsoReserved.test(candidate)) {
             return candidate;
         }
         String base = removeExtension(safe);
         String ext = extensionWithDot(safe);
         for (int i = 1; i < 100_000; i++) {
             candidate = directory.resolve(base + " (" + i + ")" + ext);
-            if (!Files.exists(candidate)) {
+            if (!Files.exists(candidate) && !alsoReserved.test(candidate)) {
                 return candidate;
             }
         }

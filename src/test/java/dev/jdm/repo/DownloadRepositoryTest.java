@@ -85,6 +85,27 @@ class DownloadRepositoryTest {
     }
 
     @Test
+    void databaseAndSidecarFilesAreOwnerOnlyWhenPosixIsSupported(@TempDir Path dir) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path db = dir.resolve("jdm.db");
+        try (DownloadRepository repo = new DownloadRepository(db)) {
+            repo.save(snapshot("secure", 1000, DownloadStatus.PAUSED));
+            for (String name : List.of("jdm.db", "jdm.db-wal", "jdm.db-shm")) {
+                Path file = dir.resolve(name);
+                if (!java.nio.file.Files.exists(file)) {
+                    continue;
+                }
+                var perms = java.nio.file.Files.getPosixFilePermissions(file);
+                for (var permission : perms) {
+                    assertTrue(permission.name().startsWith("OWNER_"),
+                            name + " must not be accessible to group/others: " + perms);
+                }
+            }
+        }
+    }
+
+    @Test
     void rejectsCorruptRowsInsteadOfSilentlyGuessing(@TempDir Path dir) throws Exception {
         Path db = dir.resolve("jdm.db");
         try (DownloadRepository repo = new DownloadRepository(db)) {

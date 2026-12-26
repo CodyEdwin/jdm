@@ -8,7 +8,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="$(grep -m1 '<version>' "$ROOT/pom.xml" | sed -E 's/.*<version>([^<]+)<\/version>.*/\1/')"
+if [ -z "$VERSION" ]; then
+  echo "Could not determine the JDM version from pom.xml." >&2
+  exit 1
+fi
 PREFIX="${PREFIX:-$HOME/.local}"
 APPDIR="$PREFIX/share/jdm"
 BINDIR="$PREFIX/bin"

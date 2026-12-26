@@ -57,6 +57,18 @@ public final class TestHttpServer implements AutoCloseable {
     private final List<RecordedRequest> requests = new CopyOnWriteArrayList<>();
     private final Map<String, EndpointState> states = new ConcurrentHashMap<>();
 
+    // Automatic entity flips used by regression tests (guarded by flipLock).
+    private final Object flipLock = new Object();
+    private int changingFlipAfter = -1;
+    private int changingCount = 0;
+    private byte[] changingFlipData;
+    private String changingFlipEtag;
+    private int swapCount = 0;
+    private int swapAfter = -1;
+    private byte[] swapData;
+    private String swapEtag;
+    private boolean swapChunkedOnFlip = true;
+
     public TestHttpServer(byte[] data) throws IOException {
         this(data, "\"test-etag-v1\"");
     }
@@ -103,6 +115,35 @@ public final class TestHttpServer implements AutoCloseable {
     /** Causes the next N requests to /toggle/... to fail with 503; afterwards they serve normally. */
     public void setToggleFailures(int count) {
         toggleFailuresRemaining.set(Math.max(0, count));
+    }
+
+    /**
+     * Arms an automatic entity replacement for /changing/...: after {@code flipAfterRequests}
+     * requests, the next request switches data/etag to the new version before being served.
+     */
+    public void armChangingFlip(int flipAfterRequests, byte[] newData, String newEtag) {
+        synchronized (flipLock) {
+            changingCount = 0;
+            changingFlipAfter = flipAfterRequests;
+            changingFlipData = newData;
+            changingFlipEtag = newEtag;
+        }
+    }
+
+    /**
+     * Arms the /chunked-swap/ endpoint: the first {@code flipAfterRequests} requests serve the
+     * initial data with Content-Length; the next request switches to newData and serves it with
+     * chunked transfer encoding; later requests serve newData with Content-Length. Range headers are
+     * always ignored (no Accept-Ranges), so probes treat it as a plain single-stream file.
+     */
+    public void armSwap(int flipAfterRequests, byte[] newData, String newEtag, boolean chunkedOnFlip) {
+        synchronized (flipLock) {
+            swapCount = 0;
+            swapAfter = flipAfterRequests;
+            swapData = newData;
+            swapEtag = newEtag;
+            swapChunkedOnFlip = chunkedOnFlip;
+        }
     }
 
     public int maxActive() {
@@ -158,6 +199,29 @@ public final class TestHttpServer implements AutoCloseable {
             requests.add(new RecordedRequest(method, path, query, range, ifRange,
                     header(exchange, "Cookie"), header(exchange, "Authorization"), header(exchange, "User-Agent")));
 
+            if (path.startsWith("/malformed-206/")) {
+                if (method.equals("HEAD")) {
+                    byte[] snapshot = data;
+                    exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
+                    exchange.getResponseHeaders().set("ETag", etag);
+                    exchange.getResponseHeaders().set("Content-Length", String.valueOf(snapshot.length));
+                    exchange.sendResponseHeaders(200, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                exchange.getResponseHeaders().set("ETag", etag);
+                // Malformed Content-Range (unknown total): probe must fall back to HEAD.
+                exchange.getResponseHeaders().set("Content-Range", "bytes 0-0/*");
+                exchange.sendResponseHeaders(206, 1);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(data.length > 0 ? data[0] : 0);
+                }
+                return;
+            }
+            if (path.startsWith("/chunked-swap/")) {
+                serveChunkedSwap(exchange, method);
+                return;
+            }
             if (path.startsWith("/redirect-to")) {
                 String target = params.get("to");
                 if (target == null) {
@@ -230,6 +294,17 @@ public final class TestHttpServer implements AutoCloseable {
             } else {
                 sendText(exchange, 404, "not found");
                 return;
+            }
+
+            if (changing) {
+                synchronized (flipLock) {
+                    changingCount++;
+                    if (changingFlipData != null && changingCount > changingFlipAfter) {
+                        data = changingFlipData;
+                        etag = changingFlipEtag;
+                        changingFlipData = null;
+                    }
+                }
             }
 
             // Failure injection (per path+query).
@@ -322,6 +397,46 @@ public final class TestHttpServer implements AutoCloseable {
             }
         } finally {
             active.decrementAndGet();
+        }
+    }
+
+    private void serveChunkedSwap(HttpExchange exchange, String method) throws IOException {
+        byte[] snapshot;
+        String currentEtag;
+        boolean chunked = false;
+        synchronized (flipLock) {
+            swapCount++;
+            if (swapData != null && swapCount > swapAfter) {
+                data = swapData;
+                etag = swapEtag;
+                swapData = null;
+                chunked = swapChunkedOnFlip;
+            }
+            snapshot = data;
+            currentEtag = etag;
+        }
+        if (method.equals("HEAD")) {
+            exchange.getResponseHeaders().set("ETag", currentEtag);
+            exchange.getResponseHeaders().set("Content-Length", String.valueOf(snapshot.length));
+            exchange.sendResponseHeaders(200, -1);
+            return;
+        }
+        exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+        exchange.getResponseHeaders().set("ETag", currentEtag);
+        if (chunked) {
+            // No Content-Length and no Accept-Ranges: a replacement entity with unknown length.
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(snapshot);
+                bytesServed.addAndGet(snapshot.length);
+            } catch (IOException ignored) {
+                // The client may close early; that is fine for this test double.
+            } finally {
+                exchange.close();
+            }
+        } else {
+            exchange.sendResponseHeaders(200, snapshot.length);
+            stream(exchange, snapshot, 0, snapshot.length, 0);
         }
     }
 

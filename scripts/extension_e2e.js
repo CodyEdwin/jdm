@@ -10,7 +10,9 @@
  *   1. temporary add-on install in headless Firefox
  *   2. pairing through the real Options page with a live JDM headless API
  *   3. toolbar popup manual URL handoff + completed checksum
- *   4. automatic capture of a Firefox download (browser copy cancelled, JDM gets 4 ranged requests)
+ *   4. automatic capture of a Firefox download on a non-loopback-literal hostname
+ *      (http://localhost:<port>): HttpOnly cookie forwarded to JDM, browser copy cancelled,
+ *      JDM receives exactly 4 segmented range requests, completed file matches SHA-256
  *   5. fallback: with JDM unreachable, Firefox resumes and keeps the download
  *   6. manual port settings restore the connection
  *
@@ -29,10 +31,12 @@ const { Builder, By, until } = require("selenium-webdriver");
 const firefox = require("selenium-webdriver/firefox");
 
 const REPO = path.resolve(__dirname, "..");
-const JAR = process.env.JDM_JAR ? path.resolve(process.env.JDM_JAR) : path.join(REPO, "target", "jdm-1.0.0.jar");
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(REPO, "extension", "manifest.json"), "utf8"));
+const VERSION = MANIFEST.version;
+const JAR = process.env.JDM_JAR ? path.resolve(process.env.JDM_JAR) : path.join(REPO, "target", `jdm-${VERSION}.jar`);
 const EXT_ZIP = process.env.EXT_ZIP
   ? path.resolve(process.env.EXT_ZIP)
-  : path.join(REPO, "dist", "jdm-firefox-1.0.0.zip");
+  : path.join(REPO, "dist", `jdm-firefox-${VERSION}.zip`);
 const OUT = process.argv[2] || path.join(REPO, "target", "extension-e2e");
 const FIREFOX_BIN = process.env.FIREFOX_BIN || "/usr/bin/firefox";
 const TOKEN = "ext-e2e-token-0123456789abcdef";
@@ -95,7 +99,12 @@ function startMediaServer(files) {
     if (url.pathname.startsWith("/trigger/")) {
       const file = name;
       const query = url.search || "";
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        // An HttpOnly cookie for the non-loopback-literal hostname "localhost". The extension must
+        // forward it to JDM; JavaScript in the page cannot read it.
+        "Set-Cookie": "jdm_session=auto-secret; Path=/; HttpOnly; SameSite=Lax",
+      });
       res.end(`<!doctype html><html><head><title>JDM test trigger</title></head><body>
         <h1>JDM trigger page</h1>
         <a id="download-link" href="/files/${encodeURIComponent(file)}${query}" download="${file}">Download ${file}</a>
@@ -133,7 +142,14 @@ function startMediaServer(files) {
         status = 206;
       }
     }
-    requests.push({ file: name, range: range || null, status, ifRange: req.headers["if-range"] || null });
+    requests.push({
+      file: name,
+      range: range || null,
+      status,
+      ifRange: req.headers["if-range"] || null,
+      cookie: req.headers.cookie || null,
+      userAgent: req.headers["user-agent"] || null,
+    });
     const headers = {
       "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${name}"`,
@@ -167,12 +183,14 @@ function startMediaServer(files) {
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    // Listen on all interfaces (dual-stack) so both http://localhost and IPv4/IPv6 loopback work.
+    server.listen(0, () => {
       const { port } = server.address();
       resolve({
         server,
         port,
-        base: `http://127.0.0.1:${port}`,
+        // Deliberately NOT 127.0.0.1: cookies.getAll must work for an ordinary hostname too.
+        base: `http://localhost:${port}`,
         requests,
         close: () =>
           new Promise((done) => {
@@ -337,7 +355,9 @@ async function main() {
     await driver.get(`${media.base}/trigger/auto-capture.bin?rate=320000`);
     await driver.findElement(By.id("download-link")).click();
     const captured = await waitJdmComplete("auto-capture.bin", 20000);
-    if (captured.connectionCount < 2) throw new Error("auto-capture download was not segmented");
+    if (captured.connectionCount !== 4) {
+      throw new Error(`expected a 4-connection segmented capture, got ${captured.connectionCount}`);
+    }
     const autoHash = sha256(fs.readFileSync(path.join(jdmDownloads, "auto-capture.bin")));
     if (autoHash !== hashes["auto-capture.bin"]) throw new Error("auto-capture.bin hash mismatch");
     await driver.sleep(700);
@@ -345,11 +365,30 @@ async function main() {
     if (firefoxAfterCapture.some((name) => name.startsWith("auto-capture"))) {
       throw new Error(`Firefox kept a copy of the captured file: ${firefoxAfterCapture.join(", ")}`);
     }
-    const autoRanges = media.requests.filter((r) => r.file === "auto-capture.bin" && r.range && r.range !== "bytes=0-0");
-    if (autoRanges.length < 2) throw new Error("JDM did not use ranged requests for the captured download");
+    // Every auto-capture.bin request recorded by the server belongs to JDM: the browser copy is
+    // paused before transferring and then cancelled. (JDM sends the browser's forwarded User-Agent,
+    // so the User-Agent header cannot be used to tell them apart.)
+    const autoRequests = media.requests.filter((r) => r.file === "auto-capture.bin");
+    const autoRanges = autoRequests.filter((r) => r.range && r.range !== "bytes=0-0");
+    if (autoRanges.length !== 4) {
+      throw new Error(`expected exactly 4 JDM ranged requests, got ${autoRanges.length}`);
+    }
+    if (autoRequests.length < 5) {
+      throw new Error(`expected probe + 4 range requests from JDM, got ${autoRequests.length}`);
+    }
+    for (const request of autoRequests) {
+      if (!request.cookie || !request.cookie.includes("jdm_session=auto-secret")) {
+        throw new Error(
+          `JDM request did not receive the forwarded HttpOnly cookie (host localhost): cookie=${request.cookie}`,
+        );
+      }
+    }
+    if (!autoRanges.every((r) => r.ifRange === '"ext-' + blobs["auto-capture.bin"].length + "-" + hashes["auto-capture.bin"].slice(0, 12) + '"')) {
+      throw new Error("JDM ranged requests did not carry If-Range for every initial segment request");
+    }
     pass(
-      `Firefox download was auto-captured into JDM (${captured.connectionCount} connections, ` +
-        `${autoRanges.length} ranged requests), browser copy cancelled, SHA-256 verified`,
+      "Firefox download on localhost was auto-captured into JDM (4 connections, exactly 4 ranged requests " +
+        "with If-Range), HttpOnly cookie forwarded to JDM, browser copy cancelled, SHA-256 verified",
     );
 
     // ---------------------------------------------------------------- 4. Fallback when JDM is unreachable

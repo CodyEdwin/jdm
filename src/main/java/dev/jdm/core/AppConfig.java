@@ -10,12 +10,9 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * User-editable JDM configuration stored as JSON. Public fields keep Jackson mapping and the
@@ -65,6 +62,27 @@ public final class AppConfig {
         }
         config.normalize();
         config.save(file);
+        return config;
+    }
+
+    /**
+     * Loads and normalises an existing config without writing anything. Used by read-only CLI
+     * commands so `--add`/`--list` never rewrite the desktop app's config file.
+     */
+    public static AppConfig loadReadOnly(Path file) throws IOException {
+        if (!Files.exists(file)) {
+            throw new IOException("JDM configuration not found at " + file + " (start JDM once first)");
+        }
+        AppConfig config;
+        try {
+            config = Json.mapper().readValue(file.toFile(), AppConfig.class);
+        } catch (JsonProcessingException e) {
+            throw new IOException("JDM configuration is not valid JSON: " + file, e);
+        }
+        if (config == null) {
+            throw new IOException("JDM configuration is empty: " + file);
+        }
+        config.normalize();
         return config;
     }
 
@@ -147,7 +165,9 @@ public final class AppConfig {
 
     /**
      * Saves atomically with owner-only permissions where the filesystem supports POSIX modes,
-     * because the file contains the API token.
+     * because the file contains the API token. The temporary file is unique per save and is
+     * created with {@code rw-------} from the start, so no readable window or shared temp name
+     * exists even if the process crashes mid-save.
      */
     public void save(Path file) throws IOException {
         Path parent = file.toAbsolutePath().getParent();
@@ -155,23 +175,24 @@ public final class AppConfig {
             Files.createDirectories(parent);
         }
         String json = Json.pretty(this) + System.lineSeparator();
-        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(temp, json, StandardCharsets.UTF_8);
-        restrictPermissions(temp);
+        Path temp = file.resolveSibling(file.getFileName() + ".tmp-" + java.util.UUID.randomUUID());
         try {
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-        }
-        restrictPermissions(file);
-    }
-
-    private static void restrictPermissions(Path file) {
-        try {
-            Set<PosixFilePermission> perms = PosixFilePermissions.fromString("rw-------");
-            Files.setPosixFilePermissions(file, perms);
-        } catch (IOException | UnsupportedOperationException ignored) {
-            // Not a POSIX filesystem (e.g. Windows); nothing more we can do here.
+            dev.jdm.util.FilePermissions.createOwnerOnlyFile(temp);
+            Files.writeString(temp, json, StandardCharsets.UTF_8);
+            dev.jdm.util.FilePermissions.ownerOnlyFile(temp);
+            try {
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+            dev.jdm.util.FilePermissions.ownerOnlyFile(file);
+        } catch (IOException | RuntimeException e) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // Keep the original failure.
+            }
+            throw e;
         }
     }
 

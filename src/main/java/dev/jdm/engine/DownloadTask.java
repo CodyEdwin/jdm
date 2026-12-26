@@ -2,10 +2,8 @@ package dev.jdm.engine;
 
 import dev.jdm.core.AppConfig;
 import dev.jdm.core.Download;
-import dev.jdm.core.DownloadStatus;
 import dev.jdm.core.Segment;
 import dev.jdm.core.SpeedLimiter;
-import dev.jdm.util.FileNames;
 import dev.jdm.util.FileUtils;
 import dev.jdm.util.Hashing;
 import java.io.BufferedOutputStream;
@@ -15,12 +13,10 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.URI;
 import java.net.http.HttpResponse;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.sql.SQLException;
@@ -43,6 +39,8 @@ final class DownloadTask {
     private static final int BUFFER_SIZE = 64 * 1024;
     private static final int MAX_RESTARTS = 3;
     private static final long SPEED_SAMPLE_NANOS = 250_000_000L;
+    /** Serialises final filename selection + no-clobber publication across all tasks in this JVM. */
+    private static final Object PUBLICATION_LOCK = new Object();
 
     private final DownloadManager manager;
     private final Download download;
@@ -250,9 +248,10 @@ final class DownloadTask {
             throw new DownloadException("Cannot create download directory " + directory + ": " + describe(e), false);
         }
         if (download.getFilePath() == null) {
-            Path target = FileNames.unique(directory, download.getFileName());
+            String chosen = manager.uniqueTargetPath(directory, download.getFileName(), download.getId());
+            Path target = Paths.get(chosen);
             download.setFileName(target.getFileName().toString());
-            download.setFilePath(target.toAbsolutePath().normalize().toString());
+            download.setFilePath(chosen);
         }
         saveCheckpointQuietly();
     }
@@ -329,6 +328,9 @@ final class DownloadTask {
         try {
             long lastSample = System.nanoTime();
             long lastDownloaded = download.getDownloaded();
+            long lastCheckpoint = lastSample;
+            long checkpointEveryNanos = TimeUnit.MILLISECONDS.toNanos(
+                    Math.max(1L, manager.currentConfig().checkpointIntervalMillis));
             while (true) {
                 Thread alive = null;
                 for (Thread thread : attemptThreads) {
@@ -362,7 +364,10 @@ final class DownloadTask {
                             download.setSpeedBps(Math.max(0, Math.round((total - lastDownloaded) / seconds)));
                             lastSample = now;
                             lastDownloaded = total;
-                            saveCheckpointQuietly();
+                            if (now - lastCheckpoint >= checkpointEveryNanos) {
+                                saveCheckpointQuietly();
+                                lastCheckpoint = now;
+                            }
                         }
                     }
                 }
@@ -422,6 +427,7 @@ final class DownloadTask {
         Path partFile;
         try {
             Files.createDirectories(partsDir);
+            dev.jdm.util.FilePermissions.ownerOnlyDirectory(partsDir);
             partFile = partsDir.resolve("seg-" + index + ".part");
         } catch (IOException e) {
             throw new PermanentSegmentException("Cannot create temporary download folder: " + describe(e));
@@ -430,6 +436,7 @@ final class DownloadTask {
         SpeedLimiter limiter = manager.speedLimiter();
         long downloaded;
         try (RandomAccessFile raf = new RandomAccessFile(partFile.toFile(), "rw")) {
+            dev.jdm.util.FilePermissions.ownerOnlyFile(partFile);
             if (end < 0) {
                 raf.setLength(0);
                 downloaded = 0;
@@ -452,7 +459,9 @@ final class DownloadTask {
                 try {
                     long startOffset = start + downloaded;
                     String range = end >= 0 ? HttpSupport.formatRange(startOffset, end) : null;
-                    String ifRange = end >= 0 && downloaded > 0 ? validator() : null;
+                    // Always send the validator on ranged requests (including offset 0): if the entity
+                    // changed since probing, the server must answer 200 instead of a 206 for new bytes.
+                    String ifRange = end >= 0 ? validator() : null;
                     HttpResponse<InputStream> response;
                     try {
                         response = HttpSupport.send(manager.httpClient(), "GET", URI.create(download.getUrl()),
@@ -479,6 +488,10 @@ final class DownloadTask {
                             }
                             long size = download.getSize();
                             if (size >= 0 && contentRange.total() >= 0 && contentRange.total() != size) {
+                                throw new EntityChangedException();
+                            }
+                            if (responseEtagChanged(response)) {
+                                // Covers servers that ignore If-Range and return 206 bytes of a newer entity.
                                 throw new EntityChangedException();
                             }
                             long expected = contentRange.end() - startOffset + 1;
@@ -510,9 +523,16 @@ final class DownloadTask {
                                 download.updateSegmentProgress(index, 0);
                             }
                             long before = downloaded;
-                            long limit = size >= 0 ? size - downloaded : -1;
+                            boolean unknownLengthReplacement = size >= 0 && contentLength < 0;
+                            // For an unknown-length replacement body, read to EOF instead of truncating at the
+                            // stale probed size; the final length check below detects a different entity.
+                            long limit = size >= 0 && !unknownLengthReplacement ? size - downloaded : -1;
                             downloaded = streamToFile(in, raf, index, downloaded, limit, limiter);
-                            if (limit >= 0 && downloaded - before != limit) {
+                            if (unknownLengthReplacement) {
+                                if (downloaded - before != size) {
+                                    throw new EntityChangedException();
+                                }
+                            } else if (limit >= 0 && downloaded - before != limit) {
                                 throw new RetryableSegmentException("Server closed the connection before the download was complete");
                             }
                             return;
@@ -553,12 +573,34 @@ final class DownloadTask {
         return segments.size() == 1 && segment.getIndex() == 0 && segments.get(0).getStart() == 0;
     }
 
+    /**
+     * Strong validator for If-Range (RFC 9110 forbids weak ETags there): a strong ETag wins,
+     * otherwise Last-Modified is used. Returns null when only a weak ETag exists.
+     */
     private String validator() {
-        String etag = download.getEtag();
-        if (etag != null && !etag.isBlank()) {
+        String etag = strongEtag(download.getEtag());
+        if (etag != null) {
             return etag;
         }
-        return download.getLastModified();
+        String lastModified = download.getLastModified();
+        return lastModified == null || lastModified.isBlank() ? null : lastModified.trim();
+    }
+
+    private static String strongEtag(String etag) {
+        if (etag == null) {
+            return null;
+        }
+        String trimmed = etag.trim();
+        if (trimmed.isEmpty() || trimmed.regionMatches(true, 0, "W/", 0, 2)) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    private boolean responseEtagChanged(HttpResponse<?> response) {
+        String expected = strongEtag(download.getEtag());
+        String actual = strongEtag(HttpSupport.firstHeader(response, "ETag"));
+        return expected != null && actual != null && !expected.equals(actual);
     }
 
     private long streamToFile(InputStream in, RandomAccessFile raf, int index, long downloaded, long maxBytes,
@@ -684,25 +726,7 @@ final class DownloadTask {
                         "SHA-256 checksum mismatch: expected " + expectedSha + " but got " + sha256, false);
             }
 
-            Path finalPath = chooseFinalPath(directory);
-            boolean moved = false;
-            for (int attempt = 0; attempt < 5 && !moved; attempt++) {
-                try {
-                    try {
-                        Files.move(mergeTemp, finalPath, StandardCopyOption.ATOMIC_MOVE);
-                    } catch (AtomicMoveNotSupportedException e) {
-                        Files.move(mergeTemp, finalPath);
-                    }
-                    moved = true;
-                } catch (FileAlreadyExistsException e) {
-                    finalPath = FileNames.unique(directory, finalPath.getFileName().toString());
-                } catch (IOException e) {
-                    throw new DownloadException("Could not move the completed download into place: " + describe(e), false);
-                }
-            }
-            if (!moved) {
-                throw new DownloadException("Could not find a free filename for the completed download", false);
-            }
+            Path finalPath = publishCompletedFile(mergeTemp, directory);
 
             download.setFileName(finalPath.getFileName().toString());
             download.setFilePath(finalPath.toString());
@@ -719,23 +743,63 @@ final class DownloadTask {
         }
     }
 
-    private Path chooseFinalPath(Path directory) {
-        String stored = download.getFilePath();
-        Path candidate;
-        if (stored == null || stored.isBlank()) {
-            candidate = FileNames.unique(directory, download.getFileName());
-        } else {
-            candidate = Paths.get(stored);
-            Path parent = directory.toAbsolutePath().normalize();
-            if (candidate.toAbsolutePath().getParent() == null
-                    || !candidate.toAbsolutePath().getParent().normalize().equals(parent)) {
-                candidate = parent.resolve(candidate.getFileName());
+    /**
+     * Publishes the completed merge temp under a collision-free final name without ever replacing
+     * an existing file. A hard link is atomic and fails if the target exists (POSIX rename with
+     * ATOMIC_MOVE would silently overwrite the target), then the temp link is removed. Filesystems
+     * without hard links fall back to a serialized non-replacing move.
+     */
+    private Path publishCompletedFile(Path mergeTemp, Path directory) throws DownloadException {
+        synchronized (PUBLICATION_LOCK) {
+            Path normalizedDir = directory.toAbsolutePath().normalize();
+            Path candidate = null;
+            String stored = download.getFilePath();
+            if (stored != null && !stored.isBlank()) {
+                Path preferred = Paths.get(stored).toAbsolutePath().normalize();
+                if (preferred.getParent() != null && preferred.getParent().equals(normalizedDir)) {
+                    candidate = preferred;
+                } else {
+                    candidate = normalizedDir.resolve(preferred.getFileName());
+                }
+                if (Files.exists(candidate)) {
+                    candidate = null;
+                }
             }
-            if (Files.exists(candidate)) {
-                candidate = FileNames.unique(directory, candidate.getFileName().toString());
+            if (candidate == null) {
+                candidate = Paths.get(manager.uniqueTargetPath(normalizedDir, download.getFileName(), download.getId()));
             }
+            for (int attempt = 0; attempt < 10; attempt++) {
+                try {
+                    try {
+                        Files.createLink(candidate, mergeTemp);
+                        try {
+                            Files.deleteIfExists(mergeTemp);
+                        } catch (IOException ignored) {
+                            // The final hard link is already complete; leftover cleanup is best effort.
+                        }
+                        return candidate;
+                    } catch (FileAlreadyExistsException e) {
+                        // Target appeared between check and link; fall through and choose the next name.
+                    } catch (IOException | UnsupportedOperationException e) {
+                        // Hard links unavailable on this filesystem: use a non-replacing move instead.
+                        try {
+                            Files.move(mergeTemp, candidate);
+                            return candidate;
+                        } catch (FileAlreadyExistsException exists) {
+                            // Target appeared; fall through and choose the next name.
+                        } catch (IOException moveError) {
+                            throw new DownloadException(
+                                    "Could not move the completed download into place: " + describe(moveError), false);
+                        }
+                    }
+                } catch (SecurityException e) {
+                    throw new DownloadException("Could not publish the completed download: " + describe(e), false);
+                }
+                candidate = Paths.get(manager.uniqueTargetPath(normalizedDir,
+                        candidate.getFileName().toString(), download.getId()));
+            }
+            throw new DownloadException("Could not find a free filename for the completed download", false);
         }
-        return candidate.toAbsolutePath().normalize();
     }
 
     // ------------------------------------------------------------------ helpers

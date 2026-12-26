@@ -387,6 +387,9 @@ public final class DownloadManager implements AutoCloseable {
             if (download == null || download.getStatus() != DownloadStatus.FAILED || activeTasks.containsKey(id)) {
                 return false;
             }
+            // Remove old parts before publishing QUEUED, while holding the lock, so a concurrent
+            // enqueue/updateConfig dispatch cannot start the retried download and lose new parts.
+            cleanupPartsQuietly(download);
             download.resetForRetry();
             try {
                 repository.save(download.snapshot());
@@ -397,7 +400,6 @@ public final class DownloadManager implements AutoCloseable {
             snapshot = download.snapshot();
             lock.notifyAll();
         }
-        cleanupPartsQuietly(download);
         notifyUpdated(snapshot);
         dispatch();
         return true;
@@ -691,6 +693,30 @@ public final class DownloadManager implements AutoCloseable {
 
     void saveCheckpoint(Download download) throws SQLException {
         repository.save(download.snapshot());
+    }
+
+    /**
+     * Chooses a collision-free target path while also treating paths reserved by other records
+     * (including not-yet-finished downloads) as taken. Runs under the manager lock so concurrent
+     * task planning cannot reserve the same path.
+     */
+    String uniqueTargetPath(Path directory, String fileName, String excludeDownloadId) {
+        synchronized (lock) {
+            Path target = FileNames.unique(directory, fileName, candidate -> {
+                String normalized = candidate.toAbsolutePath().normalize().toString();
+                for (Download other : downloads.values()) {
+                    if (other.getId().equals(excludeDownloadId)) {
+                        continue;
+                    }
+                    String reserved = other.getFilePath();
+                    if (reserved != null && reserved.equals(normalized)) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+            return target.toAbsolutePath().normalize().toString();
+        }
     }
 
     private void cleanupPartsQuietly(Download download) {

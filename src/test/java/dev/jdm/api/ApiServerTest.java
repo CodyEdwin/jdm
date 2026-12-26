@@ -145,6 +145,27 @@ class ApiServerTest {
     }
 
     @Test
+    void rotatesTokenInPlaceWithoutRebindingThePort() throws Exception {
+        int originalPort = api.port();
+        String rotated = "rotated-api-token-0123456789abcdef";
+        api.updateToken(rotated);
+        assertEquals(originalPort, api.port(), "token rotation must not rebind a different socket");
+        HttpResponse<String> oldToken = call("GET", "/api/v1/ping", null, Map.of("X-JDM-Token", TOKEN));
+        assertEquals(401, oldToken.statusCode(), "the previous token must be rejected immediately");
+        HttpResponse<String> newToken = call("GET", "/api/v1/ping", null, Map.of("X-JDM-Token", rotated));
+        assertEquals(200, newToken.statusCode());
+        assertTrue(json(newToken).path("ok").asBoolean());
+        // Bearer auth and downloads must use the new token too.
+        HttpResponse<String> bearer = call("GET", "/api/v1/downloads", null, Map.of("Authorization", "Bearer " + rotated));
+        assertEquals(200, bearer.statusCode());
+        HttpResponse<String> oldBearer = call("GET", "/api/v1/downloads", null, Map.of("Authorization", "Bearer " + TOKEN));
+        assertEquals(401, oldBearer.statusCode());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> api.updateToken("  "));
+        assertEquals(200, call("GET", "/api/v1/ping", null, Map.of("X-JDM-Token", rotated)).statusCode(),
+                "a rejected blank token must not change the active token");
+    }
+
+    @Test
     void createsCompletesListsAndDeletesDownloads() throws Exception {
         byte[] data = TestHttpServer.pattern(400_000, 31);
         String sha = Hashing.sha256(data);

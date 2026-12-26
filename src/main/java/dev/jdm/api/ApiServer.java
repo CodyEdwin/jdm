@@ -34,7 +34,7 @@ public final class ApiServer implements AutoCloseable {
     private static final String CORS_ALLOW_HEADERS = "X-JDM-Token, Authorization, Content-Type";
 
     private final DownloadManager manager;
-    private final byte[] tokenBytes;
+    private volatile byte[] tokenBytes;
     private final HttpServer server;
     private final ExecutorService executor;
     private final int port;
@@ -43,11 +43,8 @@ public final class ApiServer implements AutoCloseable {
         if (manager == null) {
             throw new IllegalArgumentException("manager must not be null");
         }
-        if (token == null || token.isBlank()) {
-            throw new IllegalArgumentException("API token must not be blank");
-        }
         this.manager = manager;
-        this.tokenBytes = token.getBytes(StandardCharsets.UTF_8);
+        this.tokenBytes = encodeToken(token);
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), requestedPort), 64);
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
         this.server.setExecutor(executor);
@@ -63,6 +60,21 @@ public final class ApiServer implements AutoCloseable {
 
     public String baseUrl() {
         return "http://127.0.0.1:" + port;
+    }
+
+    /**
+     * Rotates the token in place without unbinding the listening socket, so it works on the same
+     * port and takes effect immediately for subsequent requests.
+     */
+    public void updateToken(String token) {
+        this.tokenBytes = encodeToken(token);
+    }
+
+    private static byte[] encodeToken(String token) {
+        if (token == null || token.isBlank()) {
+            throw new IllegalArgumentException("API token must not be blank");
+        }
+        return token.getBytes(StandardCharsets.UTF_8);
     }
 
     @Override
@@ -291,6 +303,7 @@ public final class ApiServer implements AutoCloseable {
         }
         return MessageDigest.isEqual(candidate.trim().getBytes(StandardCharsets.UTF_8), tokenBytes);
     }
+
 
     private static void applyCommonHeaders(HttpExchange exchange) {
         exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");

@@ -215,7 +215,8 @@ public final class Jdm {
         AppPaths paths = AppPaths.defaultPaths();
         AppConfig config;
         try {
-            config = AppConfig.loadOrCreate(paths.configFile());
+            // Read-only: --add/--list must not rewrite the config file owned by the running app.
+            config = AppConfig.loadReadOnly(paths.configFile());
         } catch (IOException e) {
             System.err.println("jdm: could not load " + paths.configFile() + ": " + e.getMessage());
             return 1;

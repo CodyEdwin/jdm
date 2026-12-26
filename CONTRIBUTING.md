@@ -68,7 +68,8 @@ Architecture and invariants are described in [docs/ARCHITECTURE.md](docs/ARCHITE
 - Use `browser.*` promise APIs, register event listeners synchronously at top level, and tolerate event-page suspension.
 - Automatic handoff must remain pause-first and must always resume the browser download on any failure path. Think through Firefox's `interrupted` state for paused downloads.
 - Keep pairing codes and tokens out of logs, DOM placeholders and error messages.
-- Update `extension/test/core.test.js` and, for behavioural changes, `scripts/extension_e2e.js` and docs.
+- Update `extension/test/core.test.js` and `extension/test/background.test.js` (mocked `browser.*`/fetch) for logic and handoff changes, and `scripts/extension_e2e.js` plus docs for browser-visible behaviour.
+- Never resume a browser download after JDM has accepted it, and always resume it when JDM is unreachable or rejects the request. Test both paths.
 
 ### Docs
 

@@ -21,19 +21,21 @@ The first public release of JDM — Java Download Manager.
 - **Download engine**
   - One-byte range GET probing with HEAD fallback; `Content-Disposition` (`filename*` included), final-URL redirect filename resolution and size/Accept-Ranges detection.
   - Multi-segment downloads with configurable connections (1–16), 64 KiB minimum segment size and automatic single-stream fallback for non-range servers.
-  - Per-segment part files, `Range` + `If-Range` resume, entity-change detection and safe restart, and detection of servers that falsely advertise range support.
+  - Per-segment part files and `Range` resume. Every ranged request (including initial segments and retries) carries `If-Range` using a strong ETag or Last-Modified (weak ETags are rejected for `If-Range`), 206 responses with a different strong ETag are discarded, and entity changes restart cleanly. Also detects servers that falsely advertise range support and chunked replacement bodies whose length differs from the probed size.
   - Pause/resume/cancel/retry, creation-order queue with concurrent-download limit, and pause/resume all.
   - Automatic retries with exponential backoff for probes and segments; retry count resets after forward progress; permanent 4xx errors fail fast.
   - Global token-bucket bandwidth limiter changeable at runtime.
   - SQLite persistence (WAL) of downloads and segment checkpoints; startup recovery honouring auto-resume; user-paused downloads stay paused.
-  - Streaming SHA-256 of every completed file, optional expected-checksum verification with safe discard on mismatch, sequential merge, temporary merge file in the destination folder and atomic move into place.
-  - Path-traversal-safe filename sanitising, Windows reserved-name handling, Unicode normalisation, truncation preserving extensions and collision-free naming.
+  - Streaming SHA-256 of every completed file, optional expected-checksum verification with safe discard on mismatch, sequential merge and no-clobber publication via atomic hard link (serialized non-replacing move fallback), so an existing file is never overwritten.
+  - Path-traversal-safe filename sanitising, Windows reserved-name handling, Unicode normalisation, truncation preserving extensions, collision-free naming and target reservations across active downloads so concurrent same-name completions cannot clobber each other.
   - Manual redirect handling (up to 10 hops) that strips `Cookie`/`Authorization`/`Proxy-Authorization` on cross-origin redirects, forces `Accept-Encoding: identity` and restricts untrusted headers.
 - **Loopback REST API**
   - Token-protected JSON API bound to `127.0.0.1`: ping, list, create, get, pause, resume, retry, delete (`deleteFile=true` optional), CORS preflight, validation and consistent JSON errors.
   - Loopback-only Java `HttpServer` using virtual threads; 128 KiB request body cap.
+  - API token can be rotated in place on the running server (same port), revoking the previous token immediately; unrelated settings saves never fail because the API is offline.
 - **Firefox extension (Manifest V3, Firefox 142+)**
-  - Automatic capture of Firefox downloads: pause browser item, forward URL/filename/cookies/referrer/user agent to JDM, cancel and erase the browser copy on success, or resume it when JDM is unavailable or rejects the request.
+  - Automatic capture of Firefox downloads: pause browser item, forward URL/filename/cookies (including HttpOnly, for ordinary hostnames as well as loopback)/referrer/user agent to JDM, cancel and erase the browser copy on success, or resume it when JDM is unavailable or rejects the request. If cancel fails after JDM accepted, the browser copy is left paused and a notification explains how to remove it — it is never resumed.
+  - HTTP(S) host permissions for per-URL `cookies.getAll()` access (required by Firefox for authenticated remote downloads), documented with its privacy implications.
   - “Download with JDM” context menu for links with cookie/referrer forwarding and notifications.
   - Toolbar popup with connection status, automatic-capture switch, quick-send URL form and direct-file pre-fill from the active tab.
   - Options page with pairing-code setup, manual port/token settings, connection test, live status banner and auto-saved preferences in a responsive light/dark layout.
@@ -42,10 +44,11 @@ The first public release of JDM — Java Download Manager.
 - **CLI and automation**
   - `--headless` engine + API mode, `--add <url>`, `--list`, `--home <dir>`, `--version`, `--help`.
   - Python end-to-end smoke test (`scripts/smoke_e2e.py`) driving the real fat JAR through token auth, a 4-connection download with SHA-256 verification, pause/resume and deletion semantics.
-  - Real-browser Selenium end-to-end test (`scripts/extension_e2e.js`) covering pairing, popup handoff, automatic capture, browser-copy cancellation, offline fallback and manual port restore.
+  - Real-browser Selenium end-to-end test (`scripts/extension_e2e.js`) covering pairing, popup handoff, automatic capture on `http://localhost` with HttpOnly cookie forwarding, exact 4 range requests carrying `If-Range`, browser-copy cancellation, offline fallback and manual port restore.
+  - Background handoff tests in Node (`extension/test/background.test.js`) with a mocked `browser.*` API and fetch covering accepted cancel/erase, offline/rejection resume, cancel-failure no-resume, skip paths and context-menu handoff.
 - **Packaging and delivery**
   - Maven wrapper and shaded runnable JAR build.
-  - `scripts/build-release.sh` producing the JAR, extension zip and `SHA256SUMS`.
+  - `scripts/build-release.sh` producing the JAR, extension zip and `SHA256SUMS`, deriving names from `pom.xml`/`extension/manifest.json`/`package.json` and refusing mismatched versions; the release workflow also validates the tag against all three.
   - Linux per-user installer/uninstaller (`scripts/install-linux.sh`) with launcher, desktop entry, icons and extension packaging.
   - Offscreen screenshot generator (`scripts/generate-screenshots.sh`) for deterministic UI documentation.
   - GitHub Actions CI (Java verify + smoke, extension tests/lint/build, extension Selenium E2E), tag-driven release workflow, Dependabot configuration and issue templates.
@@ -54,10 +57,12 @@ The first public release of JDM — Java Download Manager.
 
 ### Security
 
-- API token is a 192-bit random value, compared in constant time, never logged and stored in `config.json` with owner-only permissions where supported.
+- API token is a 192-bit random value, compared in constant time, never logged, rotatable in place, and stored in `config.json` with owner-only permissions where supported.
+- `~/.jdm` and `parts` directories are created `0700`; config, database/WAL/SHM and part files are owner-only. Config saves write a unique temp file created `rw-------` from the start. Read-only CLI commands never rewrite config.
 - API binds to `127.0.0.1` only; no remote endpoints, telemetry or third-party services.
-- Cross-origin redirects cannot leak cookies or authorization headers; request headers through the API are sanitised.
-- Filenames from servers and browsers are untrusted input and are sanitised before use; temp files are keyed by server-generated UUIDs.
+- Cross-origin redirects cannot leak cookies or authorization headers; request headers through the API are sanitised, including engine-controlled `Range` and `If-Range`.
+- Filenames from servers and browsers are untrusted input and are sanitised before use; temp files are keyed by server-generated UUIDs; completed files are published without ever replacing an existing file.
+- Automatic capture forwards cookies only for the handed-off URL; the extension makes no network requests except to the local JDM API.
 - No `open-folder`/file-execution endpoint is exposed over HTTP.
 
 ### Known limitations
@@ -66,7 +71,10 @@ The first public release of JDM — Java Download Manager.
 - No built-in scheduler or proxy/login UI.
 - Pause waits on worker interruptibility, bounded by a 60 second safety latch; a server that stalls mid-body without sending data can delay pausing that worker until interrupt takes effect.
 - Temporary disk usage peaks at roughly twice the final file size during merge.
-- Firefox extension is unsigned and must be loaded temporarily unless you sign it for your own use.
+- Firefox extension is unsigned and must be loaded temporarily unless you sign it for your own use. It requests HTTP(S) host permissions for cookie access, which Firefox presents as “Access your data for all websites”.
+- Downloads started by a form POST are handed to JDM as their URL only (the WebExtension downloads API exposes no request body); JDM fetches with GET, and a different 2xx response cannot be detected as a mismatch.
+- If a server supplies no usable validator (no strong ETag, no Last-Modified, and no differing strong ETag on 206), a same-size entity change after probing can only be caught by supplying an expected SHA-256.
+- No-clobber publication uses hard links where supported; filesystems without hard links fall back to a JVM-serialized non-replacing move.
 - Tested on Linux with OpenJDK 21 and Firefox 162; macOS and Windows are supported by the Java/Swing/SQLite stack but were not exercised in the release verification environment.
 
 [1.0.0]: https://github.com/CodyEdwin/jdm/releases/tag/v1.0.0

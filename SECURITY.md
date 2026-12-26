@@ -38,18 +38,19 @@ Out of scope:
 ## Security model summary
 
 - **Loopback only:** the API binds to `127.0.0.1`. Do not expose it through a reverse proxy, tunnel or port forwarding.
-- **Token auth:** a 192-bit random token is required on every API call except CORS preflight. It is compared in constant time, never returned by the API and never logged. Rotate it in **Settings → Browser integration**.
-- **Config permissions:** `~/.jdm/config.json` is written atomically and set to `rw-------` on POSIX filesystems. On Windows, protect your user profile directory accordingly.
+- **Token auth:** a 192-bit random token is required on every API call except CORS preflight. It is compared in constant time, never returned by the API and never logged. Rotating it in **Settings → Browser integration** updates the running server in place; the old token stops working immediately, without needing a port change.
+- **Config and data permissions:** `~/.jdm` and its `parts` directory are created owner-only (`0700`), and config, SQLite DB/WAL/SHM and part files are owner-only (`0600`/`0700`) on POSIX filesystems. `config.json` saves use a unique temp file created `rw-------` from the start. On Windows, protect your user profile directory accordingly.
 - **Pairing code = secret:** the `JDM1.…` code contains the token. Do not share screenshots or logs containing a real pairing code.
-- **Header/redirect hygiene:** request headers supplied through the API are sanitised; restricted/hop-by-hop headers are stripped; `Accept-Encoding` is forced to `identity`; `Cookie`, `Authorization` and `Proxy-Authorization` are dropped on cross-origin redirects; redirects are capped at 10 hops.
-- **Untrusted filenames:** server and browser filenames are sanitised (separators, control characters, Windows-reserved names, hidden/dot names, length limits) and writes always target the configured/resolved directory. Collision handling never overwrites an existing file.
+- **Header/redirect hygiene:** request headers supplied through the API are sanitised; restricted/hop-by-hop headers, including engine-controlled `Range` and `If-Range`, are stripped; `Accept-Encoding` is forced to `identity`; `Cookie`, `Authorization` and `Proxy-Authorization` are dropped on cross-origin redirects; redirects are capped at 10 hops. Range requests use a strong ETag or Last-Modified for `If-Range`; 206 responses with a different strong ETag are rejected.
+- **Untrusted filenames and integrity:** server and browser filenames are sanitised (separators, control characters, Windows-reserved names, hidden/dot names, length limits) and writes always target the configured/resolved directory. Completed files are published without replacement (atomic hard link / serialized non-replacing move); collision handling never overwrites an existing file. Unknown-length replacement bodies and checksum mismatches are rejected.
 - **Blast radius of a leaked token:** a local caller with the token can enqueue URLs (writing files under the JDM user's permissions with sanitised names), read download metadata, and delete records or completed files. It cannot read arbitrary files, execute programs or open local folders through the API.
-- **Firefox extension:** only `http://127.0.0.1/*` is allowed as a host permission; no analytics, telemetry or remote calls; cookies are read only for the URL being handed off.
+- **Firefox extension:** the extension's own network requests go only to `127.0.0.1`, with no analytics, telemetry or remote calls. It holds HTTP(S) `host_permissions` because Firefox requires host access for `cookies.getAll()` on the download's host; cookies are read only for the exact URL being handed off (plus a URL pasted into the popup), kept in `storage.local` only for the token/port, and forwarded only to local JDM. The extension injects no content scripts into pages.
 
 ## Hardening checklist for users
 
 - Keep JDM and your browser updated.
 - Use the default loopback binding; never port-forward the API.
-- Regenerate the API token if you accidentally share a pairing code or `config.json`.
+- Regenerate the API token if you accidentally share a pairing code or `config.json`; the old token is invalidated immediately.
+- If you do not want the extension to have broad HTTP(S) host access (needed for authenticated download cookies), do not install it or remove those host permissions and accept that authenticated downloads fall back to Firefox.
 - Use the file-deletion confirmation consciously: `DELETE …?deleteFile=true` removes the completed output file.
 - Treat downloaded files from untrusted sources with the same caution as any browser download.

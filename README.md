@@ -29,12 +29,12 @@ Everything runs on your machine. The browser bridge listens only on `127.0.0.1` 
 | Area | What you get |
 | --- | --- |
 | **Fast downloads** | Multi-segment HTTP range downloads (up to 16 connections per file), automatic single-stream fallback when a server does not support ranges, honest handling of servers that advertise ranges they ignore. |
-| **Resume anything** | Pause, resume, cancel, retry and restart-safe checkpoints. Entity changes are detected through `ETag` / `If-Range` and restarted safely instead of mixing bytes from two file versions. |
+| **Resume anything** | Pause, resume, cancel, retry and restart-safe checkpoints. Every ranged request carries `If-Range` using a strong ETag or Last-Modified, and 206 ETags are checked, so an entity change after probing restarts safely instead of mixing bytes from two versions. |
 | **Queue control** | Configurable concurrent download limit, creation-order queue, pause/resume all, per-download retry, automatic retries with exponential backoff for transient errors. |
 | **Bandwidth control** | Optional global speed limit (KB/s) shared by every download worker, changeable at runtime. |
-| **Integrity** | SHA-256 computed for every completed file; optional expected SHA-256 in the Add dialog and API. A mismatch fails the download and never leaves a bad file behind. |
-| **Safe file handling** | Content-Disposition filename parsing (including RFC 5987 `filename*`), path-traversal-safe sanitising, Windows reserved-name handling, automatic `name (1).ext` collision avoidance, atomic move into place. |
-| **Firefox extension** | Automatic capture of browser downloads, context-menu “Download with JDM”, toolbar popup quick-send, pairing-code setup, options page, notifications and failure fallback that resumes the Firefox download. |
+| **Integrity** | SHA-256 computed for every completed file; optional expected SHA-256 in the Add dialog and API. A mismatch fails the download and never leaves a bad file behind. Unknown-length replacement bodies are read to EOF and rejected if their length differs. |
+| **Safe file handling** | Content-Disposition filename parsing (including RFC 5987 `filename*`), path-traversal-safe sanitising, Windows reserved-name handling, target reservations across queued downloads, automatic `name (1).ext` collision avoidance, and no-clobber publication via atomic hard link (never overwrites an existing file). |
+| **Firefox extension** | Automatic capture of browser downloads with cookies (including HttpOnly), referrer and user agent forwarded for authenticated downloads; context-menu “Download with JDM”, toolbar popup quick-send, pairing-code setup, options page, notifications and failure fallback that resumes the Firefox download. |
 | **Local REST API** | Token-protected JSON API on `127.0.0.1` for the extension, scripts and the built-in CLI. See [docs/API.md](docs/API.md). |
 | **Polished desktop UI** | FlatLaf light/dark themes, filter chips with live counts, instant search, custom progress and status rendering, file-type badges, details pane, tray icon and notifications, clipboard URL monitor, keyboard shortcuts. |
 | **Cross-platform engine** | Java 21 + Swing runs on Linux, macOS and Windows. No native libraries beyond SQLite JDBC's bundled drivers. |
@@ -136,13 +136,15 @@ Automatic capture is on by default. You can also right-click any link and choose
 | Minimize to tray on close | on | Only when a system tray is available. |
 | Desktop notifications | on | Completion/failure notifications via the tray icon. |
 | Appearance | Light | Light or Dark, applied immediately. |
-| Browser integration | on | Loopback API; port, token, pairing code, regenerate token, enable/disable in the **Browser integration** tab. |
+| Browser integration | on | Loopback API; port, token, pairing code, regenerate token (rotates in place on the existing socket and revokes the old token immediately), enable/disable in the **Browser integration** tab. Saving unrelated settings still works if the API could not start. |
 
 JDM stores configuration and state under `~/.jdm/` (override with `--home <dir>` or the `jdm.home` system property):
 
-- `config.json` — settings and API token (owner-only permissions where supported)
-- `jdm.db` — SQLite database (downloads, segment checkpoints)
-- `parts/<download-id>/seg-N.part` — temporary segment files while a download is active/paused
+- `config.json` — settings and API token (owner-only permissions where supported; saves use a unique temp file created `0600` and renamed into place)
+- `jdm.db` (+ `-wal`/`-shm`) — SQLite database with downloads, segment checkpoints and stored request headers (`0600`)
+- `parts/<download-id>/seg-N.part` — temporary segment files while a download is active/paused (owner-only directories/files)
+
+The data directory and parts directory are created with mode `0700` on POSIX filesystems.
 
 ## Command line
 
@@ -201,17 +203,17 @@ CLI / scripts ──────(127.0.0.1 + token)──▶ DownloadManager ─
                                                        │              │
                                             SQLite repository     HttpProbe + segmented HTTP ranges
                                                        │              │
-                                                       └──────▶ parts → merge → SHA-256 → atomic move
+                                                       └──────▶ parts → merge → SHA-256 → no-clobber publish
                                                                       │
                                                               FlatLaf Swing UI (polls snapshots)
 ```
 
 - **Probe:** a one-byte `Range: bytes=0-0` GET (with HEAD fallback) discovers size, range support, filename, ETag and final URL.
 - **Plan:** files ≥ 256 KiB on range-capable servers are split into up to `connectionsPerDownload` segments (minimum 64 KiB each); everything else uses one stream. Unknown-length chunked responses are supported as single streams.
-- **Download:** each segment has its own part file and worker. Workers resume with `Range` + `If-Range`, throttle through a shared token-bucket limiter, and retry transient failures with exponential backoff.
+- **Download:** each segment has its own part file and worker. Every ranged request sends `If-Range` with a strong ETag or Last-Modified (weak ETags are never used there), workers throttle through a shared token-bucket limiter, and transient failures retry with exponential backoff.
 - **Checkpoint:** state, segments and aggregate progress are written to SQLite while downloading and on every state change; crash residue is truncated back to the last checkpoint before resuming.
-- **Restart rules:** servers that ignore ranges trigger a single-stream restart; a changed ETag/entity triggers a fresh probe and restart (at most 3 times), so mixed-version files cannot be produced.
-- **Finish:** parts are verified for expected lengths, concatenated while computing SHA-256, checked against the optional expected digest, then atomically moved to the final name. Mismatching data is discarded.
+- **Restart rules:** servers that ignore ranges trigger a single-stream restart; a failed `If-Range` check, mismatched 206 ETag, changed size or unknown-length replacement triggers a fresh probe and restart (at most 3 times), so mixed-version files are not produced when the server supplies a usable validator. If a server provides no strong ETag or Last-Modified at all, supply an expected SHA-256 to cover that edge.
+- **Finish:** parts are verified for expected lengths, concatenated while computing SHA-256, checked against the optional expected digest, then published under a collision-free name without ever replacing an existing file (atomic hard link, or a serialized non-replacing move where hard links are unavailable). Mismatching data is discarded.
 
 More detail — state machine, database schema, locking, redirect/header policy and extension handshake — is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -222,16 +224,16 @@ More detail — state machine, database schema, locking, redirect/header policy 
 | `./mvnw -B verify` | Compiles and runs all Java unit/integration tests, then builds the shaded runnable JAR (`target/jdm-1.0.0.jar`). |
 | `python3 scripts/smoke_e2e.py` | Starts a local range server and the real fat JAR in `--headless` mode, then verifies token auth, a 4-connection download with matching SHA-256, pause/resume across segments, listing and deletion. |
 | `npm ci` | Installs Node tooling for extension development (`web-ext`, `selenium-webdriver`). |
-| `npm run test:extension` | Runs the Node test suite for the extension's pure logic (`node --test extension/test/*.test.js`). |
+| `npm run test:extension` | Runs the 20 Node tests (`node --test extension/test/*.test.js`): extension pure logic plus background handoff tests against a mocked `browser.*` API (fallback, cancel failure, context-menu handoff). |
 | `npm run lint:extension` | Runs `web-ext lint` (0 errors, 0 warnings expected). |
 | `npm run build:extension` | Packages `dist/jdm-firefox-1.0.0.zip` (tests excluded). |
-| `npm run test:extension-e2e` | Optional real-Firefox end-to-end test (headless Firefox + geckodriver): installs the zip temporarily, pairs via the Options page, sends a URL from the popup, verifies automatic capture, the offline fallback and manual settings. Requires Firefox 142+ and `geckodriver` on `PATH`. |
+| `npm run test:extension-e2e` | Optional real-Firefox end-to-end test (headless Firefox + geckodriver): installs the zip temporarily, pairs via the Options page, sends a URL from the popup, verifies automatic capture on `http://localhost` (HttpOnly cookie forwarded, exactly 4 range requests with `If-Range`, browser copy cancelled), the offline fallback and manual settings. Requires Firefox 142+ and `geckodriver` on `PATH`. |
 | `./scripts/generate-screenshots.sh` | Re-renders all README screenshots offscreen from the real Swing components. Requires a graphical session. |
 | `./scripts/build-release.sh` | Runs the full verification, packages the extension and writes `dist/` artifacts with `SHA256SUMS`. |
 
-**Java test coverage** (JUnit 5, embedded range-capable HTTP server): segmented completion and byte/SHA checks, no-range single streams, lying range servers, pause/resume across manager restart, ETag changes while paused, probe and worker retries/exhaustion, explicit retry after server recovery, expected-checksum mismatch, queue concurrency limit, global speed limiter, queued pause, active cancellation cleanup, auto-resume enabled/disabled, Content-Disposition collisions and name hints, empty and chunked files, permanent HTTP errors, config/pairing/filename/hash/speed-limiter units, SQLite repository, and full API auth/CRUD/validation tests.
+**Java test coverage** (JUnit 5, embedded range-capable HTTP server; 70 tests): segmented completion and byte/SHA checks, no-range single streams, lying range servers, pause/resume across manager restart, ETag changes while paused and between probe and segment requests, strong-validator `If-Range` on every ranged request, weak ETag exclusion, chunked replacement body length validation, concurrent same-name downloads, probe and worker retries/exhaustion, explicit retry after server recovery, expected-checksum mismatch, queue concurrency limit, global speed limiter, queued pause, active cancellation cleanup, auto-resume enabled/disabled, Content-Disposition collisions and name hints, empty and chunked files, malformed 206 HEAD fallback, permanent HTTP errors, in-place API token rotation, config read-only/temp-file/directory permissions, pairing/filename/hash/speed-limiter units, SQLite repository, and API auth/CRUD/validation tests.
 
-**Extension E2E**: the optional Selenium test was run against Firefox 162 in headless mode and verified pairing, popup handoff, automatic capture with browser-copy cancellation, fallback to Firefox when JDM is unreachable, and manual port settings. See [docs/EXTENSION.md](docs/EXTENSION.md#testing-the-extension).
+**Extension E2E**: the optional Selenium test runs against real headless Firefox and a live JDM `--headless` instance. It verifies temporary install, pairing, popup handoff, automatic capture on the non-loopback-literal hostname `localhost` (HttpOnly cookie forwarded, exactly 4 range requests with `If-Range`, browser copy cancelled, SHA-256 verified), offline fallback to Firefox, and manual port restore. See [docs/EXTENSION.md](docs/EXTENSION.md#testing-the-extension).
 
 ### Project layout
 
@@ -253,10 +255,10 @@ scripts/                   smoke_e2e.py, extension_e2e.js, build-release.sh, ins
 
 ## Security
 
-- The API binds to `127.0.0.1` only, requires a 192-bit random token, never logs it, and writes `config.json` with owner-only permissions. CORS preflight is supported for extension pages, but cross-origin requests still need the token.
-- Request headers supplied through the API/extension are sanitised; `Host`, `Content-Length`, hop-by-hop and similar restricted headers are dropped, `Accept-Encoding` is forced to `identity`, and `Cookie`/`Authorization`/`Proxy-Authorization` are removed when a redirect crosses origins. Redirects are followed manually with a 10-hop limit.
-- Downloaded filenames and Content-Disposition values are treated as untrusted and sanitised before any path is built; temporary part filenames are derived from server-generated UUIDs, not user input.
-- The Firefox extension talks only to `127.0.0.1` and requests only the permissions it needs (downloads, cookies, storage, context menus, notifications, alarms, tabs for the popup, host access to loopback). No analytics, telemetry or remote calls.
+- The API binds to `127.0.0.1` only, requires a 192-bit random token, never logs it, compares it in constant time, and can rotate it in place without rebinding the port. Config and database files under `~/.jdm` are created with owner-only permissions. CORS preflight is supported for extension pages, but cross-origin requests still need the token.
+- Request headers supplied through the API/extension are sanitised; `Host`, `Content-Length`, `Range`, `If-Range`, hop-by-hop and similar restricted headers are dropped, `Accept-Encoding` is forced to `identity`, and `Cookie`/`Authorization`/`Proxy-Authorization` are removed when a redirect crosses origins. Redirects are followed manually with a 10-hop limit.
+- Downloaded filenames and Content-Disposition values are treated as untrusted and sanitised before any path is built; temporary part filenames are derived from server-generated UUIDs, not user input. Final publication never replaces an existing file.
+- The Firefox extension makes network requests only to `127.0.0.1`, with no analytics, telemetry or remote calls. It requests `downloads`, `cookies`, `storage`, `contextMenus`, `notifications`, `alarms` and `tabs`, plus HTTP(S) host permissions. The broad host permission is what Firefox requires for `cookies.getAll()` to read cookies for the exact download URL being handed off; the extension does not inject scripts into pages, read browsing history, or read cookies for any other URL.
 - Treat the pairing code like a password: it contains the API token.
 
 Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

@@ -1353,42 +1353,53 @@ public final class MainFrame extends JFrame {
         boolean themeChanged = !previous.theme.equalsIgnoreCase(draft.theme);
         boolean apiSettingsChanged = previous.apiEnabled != draft.apiEnabled
                 || previous.apiPort != draft.apiPort || !previous.apiToken.equals(draft.apiToken);
-        boolean needsApiChange = apiSettingsChanged || (apiServer == null && draft.apiEnabled)
-                || (!draft.apiEnabled && apiServer != null);
-        ApiServer fresh = apiServer;
-        boolean createdFresh = false;
-        if (needsApiChange) {
-            if (draft.apiEnabled) {
+
+        ApiServer running = apiServer;
+        ApiServer fresh = running;
+        ApiServer createdFresh = null;
+        boolean rotateTokenInPlace = false;
+        if (apiSettingsChanged) {
+            boolean sameListeningPort = running != null && previous.apiEnabled && draft.apiEnabled
+                    && previous.apiPort == draft.apiPort;
+            if (!draft.apiEnabled) {
+                fresh = null;
+            } else if (sameListeningPort) {
+                // Only the token can differ here: rotate it on the existing socket instead of
+                // trying to bind the same port a second time.
+                rotateTokenInPlace = true;
+            } else {
                 try {
-                    fresh = new ApiServer(manager, draft.apiToken, draft.apiPort);
-                    createdFresh = true;
+                    createdFresh = new ApiServer(manager, draft.apiToken, draft.apiPort);
+                    fresh = createdFresh;
                 } catch (IOException e) {
                     String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     return "Could not start browser integration on 127.0.0.1:" + draft.apiPort + " (" + detail
                             + "). Is another application using that port?";
                 }
-            } else {
-                fresh = null;
             }
         }
+
         AppConfig applied;
         try {
             applied = manager.updateConfig(draft);
             applied.save(paths.configFile());
         } catch (IOException e) {
             manager.updateConfig(previous);
-            if (createdFresh) {
-                fresh.close();
+            if (createdFresh != null) {
+                createdFresh.close();
             }
             return "Could not save settings: " + e.getMessage();
         }
         config = applied;
-        if (needsApiChange) {
-            ApiServer old = apiServer;
-            apiServer = fresh;
-            apiError = null;
-            if (old != null) {
-                old.close();
+        if (apiSettingsChanged) {
+            if (rotateTokenInPlace) {
+                running.updateToken(applied.apiToken);
+            } else {
+                apiServer = fresh;
+                apiError = null;
+                if (running != null && running != fresh) {
+                    running.close();
+                }
             }
         }
         if (!previous.clipboardMonitor && applied.clipboardMonitor) {

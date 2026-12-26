@@ -89,6 +89,20 @@ class HttpProbeTest {
     }
 
     @Test
+    void fallsBackToHeadWhenA206ProbeHasMalformedContentRange() throws Exception {
+        try (TestHttpServer server = new TestHttpServer(TestHttpServer.pattern(23_456, 51), "\"malformed-etag\"")) {
+            ProbeResult result = probe.probe(server.url("/malformed-206/file.bin"), Map.of());
+            assertEquals(23_456, result.size());
+            assertTrue(result.supportsRanges(), "HEAD advertises byte ranges");
+            assertEquals("\"malformed-etag\"", result.etag());
+            assertEquals("file.bin", result.fileName());
+            assertEquals(2, server.requests().size(), "GET 206 with bad Content-Range, then HEAD fallback");
+            assertEquals("GET", server.requests().get(0).method());
+            assertEquals("HEAD", server.requests().get(1).method());
+        }
+    }
+
+    @Test
     void handlesEmptyFilesAndChunkedResponses() throws Exception {
         try (TestHttpServer empty = new TestHttpServer(new byte[0])) {
             ProbeResult result = probe.probe(empty.url("/files/empty.bin"), Map.of());
@@ -180,6 +194,8 @@ class HttpProbeTest {
                 "Host", "evil.example",
                 "Content-Length", "999",
                 "Accept-Encoding", "gzip",
+                "Range", "bytes=5-10",
+                "If-Range", "\"spoofed\"",
                 "Bad Name", "ignored",
                 "Empty", "  ")));
         assertEquals(Map.of("X-Test", "valueInjected: yes"), sanitized);

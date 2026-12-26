@@ -251,7 +251,8 @@ async function handleCreated(item) {
       await browser.downloads.cancel(item.id);
       cancelled = true;
     } catch (error) {
-      // It may have completed in the tiny window before pausing took effect.
+      // It may have completed in the tiny window before pausing took effect, or failed for another
+      // reason. Either way JDM already owns the download: never resume the browser copy here.
     }
     if (cancelled) {
       try {
@@ -260,7 +261,12 @@ async function handleCreated(item) {
         // The item may already have been erased by the browser.
       }
     } else {
-      await resumeQuietly(item.id, paused);
+      await notify(
+        "jdm-handoff-cancel",
+        "JDM has the download — remove the paused Firefox copy",
+        "JDM accepted this download, but Firefox could not remove its browser copy. Cancel or remove the paused item in Firefox's downloads so you do not keep two copies.",
+        true,
+      );
     }
     await refreshBadge(settings);
   } catch (error) {

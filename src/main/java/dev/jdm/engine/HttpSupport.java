@@ -31,7 +31,7 @@ public final class HttpSupport {
             Pattern.compile("^bytes\\s+\\*/(\\d+)$", Pattern.CASE_INSENSITIVE);
     private static final Set<String> RESTRICTED_HEADERS = Set.of(
             "host", "content-length", "connection", "upgrade", "expect", "transfer-encoding", "te",
-            "keep-alive", "proxy-connection", "accept-encoding", "http2-settings");
+            "keep-alive", "proxy-connection", "accept-encoding", "http2-settings", "range", "if-range");
     private static final Set<String> SENSITIVE_CROSS_ORIGIN = Set.of("cookie", "authorization", "proxy-authorization");
     private static final Set<Integer> REDIRECT_STATUSES = Set.of(301, 302, 303, 307, 308);
 
