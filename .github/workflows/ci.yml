@@ -70,6 +70,9 @@ jobs:
       - name: Build the extension archive
         run: npm run build:extension
 
+      - name: Test the permanent Firefox installer
+        run: bash scripts/test-install-firefox-permanent.sh
+
       - name: Upload extension archive
         uses: actions/upload-artifact@v4
         with:

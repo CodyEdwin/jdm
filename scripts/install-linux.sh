@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Installs or uninstalls JDM for the current user (no root required).
 #
-#   ./scripts/install-linux.sh            install into ~/.local (override with PREFIX=...)
+#   ./scripts/install-linux.sh                       install into ~/.local (override with PREFIX=...)
+#   ./scripts/install-linux.sh --no-desktop-icon     install without a desktop shortcut
 #   ./scripts/install-linux.sh --uninstall
 #
-# Expects target/jdm-1.0.0.jar or dist/jdm-1.0.0.jar (run scripts/build-release.sh first).
+# Also creates a clickable JDM.desktop shortcut on the user's desktop (when a Desktop folder exists),
+# in addition to the application-menu entry. Expects target/jdm-1.0.0.jar or dist/jdm-1.0.0.jar
+# (run scripts/build-release.sh first).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,9 +23,36 @@ APPSDIR="$PREFIX/share/applications"
 ICONDIR="$PREFIX/share/icons/hicolor"
 DESKTOP_FILE="$APPSDIR/jdm.desktop"
 
-if [ "${1:-}" = "--uninstall" ]; then
+MODE="install"
+CREATE_DESKTOP_ICON=1
+for arg in "$@"; do
+  case "$arg" in
+    --uninstall) MODE="uninstall" ;;
+    --no-desktop-icon) CREATE_DESKTOP_ICON=0 ;;
+    -h|--help)
+      sed -n '2,11p' "$0" | sed -E 's/^# ?//'
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# Resolve the user's desktop folder (XDG_DESKTOP_DIR or ~/Desktop).
+DESKTOP_DIR="${XDG_DESKTOP_DIR:-}"
+if [ -z "$DESKTOP_DIR" ] && command -v xdg-user-dir >/dev/null 2>&1; then
+  DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+fi
+if [ -z "$DESKTOP_DIR" ] || [ "$DESKTOP_DIR" = "$HOME" ]; then
+  DESKTOP_DIR="$HOME/Desktop"
+fi
+DESKTOP_SHORTCUT="$DESKTOP_DIR/JDM.desktop"
+
+if [ "$MODE" = "uninstall" ]; then
   rm -rf "$APPDIR"
-  rm -f "$BINDIR/jdm" "$DESKTOP_FILE"
+  rm -f "$BINDIR/jdm" "$DESKTOP_FILE" "$DESKTOP_SHORTCUT"
   for size in 16 32 48 64 128 256; do
     rm -f "$ICONDIR/${size}x${size}/apps/jdm.png"
   done
@@ -97,10 +127,33 @@ Comment=Fast, resumable download manager with Firefox integration
 Exec=$BINDIR/jdm %U
 Icon=$ICONDIR/256x256/apps/jdm.png
 Terminal=false
-Categories=Network;FileTransfer;Utility;
+Categories=Network;
 StartupNotify=true
 EOF
 chmod 0644 "$DESKTOP_FILE"
+
+DESKTOP_ICON_PATH=""
+if [ "$CREATE_DESKTOP_ICON" = "1" ] && [ -d "$DESKTOP_DIR" ]; then
+  cat > "$DESKTOP_SHORTCUT" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=JDM
+Comment=Java Download Manager — fast, resumable downloads with Firefox integration
+Exec=$BINDIR/jdm
+Icon=$ICONDIR/256x256/apps/jdm.png
+Terminal=false
+Categories=Network;
+StartupNotify=true
+EOF
+  chmod 0755 "$DESKTOP_SHORTCUT"
+  # Mark the launcher trusted for desktops that support the GIO metadata flag (e.g. GNOME);
+  # XFCE/Thunar also accept the executable bit set above.
+  if command -v gio >/dev/null 2>&1; then
+    gio set "$DESKTOP_SHORTCUT" metadata::trusted true >/dev/null 2>&1 || true
+  fi
+  DESKTOP_ICON_PATH="$DESKTOP_SHORTCUT"
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$APPSDIR" >/dev/null 2>&1 || true
@@ -112,15 +165,19 @@ fi
 echo "JDM $VERSION installed:"
 echo "  Launcher:          $BINDIR/jdm"
 echo "  Application:       $APPDIR/jdm.jar"
-echo "  Desktop entry:     $DESKTOP_FILE"
+echo "  Application menu:  $DESKTOP_FILE"
+if [ -n "$DESKTOP_ICON_PATH" ]; then
+  echo "  Desktop shortcut:  $DESKTOP_ICON_PATH"
+fi
 if [ -n "$EXT_ZIP" ]; then
   echo "  Firefox extension: $EXT_ZIP"
 fi
 echo "  Unpacked extension: $UNPACKED/manifest.json"
 echo
-echo "Start JDM from your application menu or by running: $BINDIR/jdm"
-echo "Load the Firefox extension from about:debugging → Load Temporary Add-on… using the extension file above,"
-echo "then paste the pairing code from JDM Settings → Browser integration into the extension options."
+echo "Start JDM from the JDM desktop icon, your application menu, or by running: $BINDIR/jdm"
+echo "For a Firefox extension that survives restarts, use Firefox Developer Edition/ESR with:"
+echo "  $ROOT/scripts/install-firefox-permanent.sh --profile <profile-dir> --xpi \"$EXT_ZIP\""
+echo "(about:debugging temporary loading is only for quick tests)."
 if [[ ":$PATH:" != *":$BINDIR:"* ]]; then
   echo
   echo "Note: $BINDIR is not on your PATH. Add it to use the 'jdm' command directly."

@@ -4,6 +4,18 @@ All notable changes to JDM are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Permanent Firefox extension installer** (`scripts/install-firefox-permanent.sh`): sideloads the unsigned XPI into a Firefox Developer Edition, Nightly or ESR profile with `xpinstall.signatures.required=false`, backing up touched profile files to `~/.local/share/jdm/backups/`; supports signed XPIs on standard Firefox (`--signed`), `--dry-run`, `--uninstall`, release-binary rejection for unsigned archives, archive manifest verification and in-use profile detection.
+- **Installer self-test** (`scripts/test-install-firefox-permanent.sh`): seven checks covering install, idempotent reinstall, release rejection, signed mode, dry-run, uninstall and locked-profile refusal.
+- **Desktop shortcut**: `scripts/install-linux.sh` now also creates an executable `JDM.desktop` shortcut on the user's desktop (`--no-desktop-icon` to skip) and removes it on `--uninstall`.
+
+### Changed
+
+- README and `docs/EXTENSION.md` now document permanent Firefox installation routes (Developer Edition/Nightly/ESR sideloading without a Mozilla account, or AMO unlisted signing for standard Firefox) alongside the temporary `about:debugging` workflow, including the Enterprise `ExtensionSettings` policy caveat for unsigned XPIs (they are rejected on standard release Firefox).
+
 ## [1.0.0] — 2026-12-25
 
 The first public release of JDM — Java Download Manager.

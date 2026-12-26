@@ -9,9 +9,81 @@ The JDM Firefox extension connects Firefox 142+ to the JDM desktop app. It is a 
 
 ## Installation
 
-The extension is **not signed** with Mozilla, so install it as a temporary add-on for development and personal use, or sign it for permanent installation.
+The release archive is **not signed** by Mozilla. Standard Firefox release builds refuse unsigned add-ons, so you have three options:
 
-### Load a temporary add-on (recommended for now)
+| Option | Browser | Mozilla account | Survives Firefox restart |
+| --- | --- | --- | --- |
+| **A. Sideload with the helper script** | Firefox Developer Edition, Nightly or ESR | Not needed | Yes — permanent |
+| **B. AMO unlisted signing** | Any Firefox (standard release included) | Needed (AMO API keys) | Yes — permanent |
+| **C. Temporary add-on** (`about:debugging`) | Any Firefox | Not needed | No — removed on exit |
+
+### A. Permanent installation with Firefox Developer Edition, Nightly or ESR
+
+Mozilla allows unsigned add-ons to be installed permanently only in Developer Edition, Nightly and ESR, after setting `xpinstall.signatures.required` to `false`. The helper script does this safely for one profile:
+
+1. Close Firefox using the target profile.
+2. Build or download the extension archive (`npm run build:extension` → `dist/jdm-firefox-1.0.0.zip`, or use the release asset). If you need Firefox Developer Edition, install it from <https://www.mozilla.org/firefox/developer/> (or use your ESR/Nightly build).
+3. Find the profile folder: in Firefox open `about:support` → **Profile Folder** → **Open Folder** (on Linux usually `~/.config/mozilla/firefox/<random>.default-release`).
+4. Run:
+
+```bash
+./scripts/install-firefox-permanent.sh \
+  --profile "$HOME/.config/mozilla/firefox/<random>.default-release" \
+  --xpi dist/jdm-firefox-1.0.0.zip \
+  --firefox-bin /path/to/firefox-developer-edition/firefox
+```
+
+What the script does:
+
+- Verifies the archive's manifest ID (`jdm@codyedwin.dev`) and version.
+- Refuses a standard release Firefox binary for an unsigned archive (override only with `--force-unsupported`, which will not make release Firefox load it).
+- Refuses to touch a profile currently in use (detects the profile `lock` PID).
+- Backs up `user.js`, `prefs.js`, `extensions.json` and any existing JDM XPI to `~/.local/share/jdm/backups/firefox-<timestamp>/`.
+- Copies the archive to `<profile>/extensions/jdm@codyedwin.dev.xpi`.
+- Adds a marked block to `<profile>/user.js`:
+
+```js
+// BEGIN JDM PERMANENT EXTENSION
+user_pref("xpinstall.signatures.required", false);
+user_pref("xpinstall.whitelist.required", false);
+user_pref("extensions.autoDisableScopes", 0);
+// END JDM PERMANENT EXTENSION
+```
+
+5. Start Firefox Developer Edition / ESR / Nightly with that profile. The extension is installed with `location: app-profile` and stays installed across every restart. No “managed by your organization” policy banner is involved.
+6. Open the extension Options and pair it with JDM (see [Pairing with JDM](#pairing-with-jdm)). Pairing is stored in the profile and also survives restarts.
+
+Repeat for each profile you use. To update, close Firefox and run the same command with the new archive (it is idempotent and does not duplicate prefs). To remove:
+
+```bash
+./scripts/install-firefox-permanent.sh --profile "<profile-dir>" --uninstall
+```
+
+This deletes the JDM XPI and only the marked prefs block; your other `user.js` preferences are preserved. `--dry-run` previews all changes.
+
+> **Profile upgrades:** Developer Edition 163+ is newer than Firefox 162 release. Opening an existing 162 profile with Developer Edition upgrades it once and release 162 will no longer open that profile. Back up the profile folder first if you may want to roll back. **On this machine JDM's setup uses `/opt/firefox-developer-edition` with a `/usr/local/bin/firefox-jdm` launcher (also wired to `firefox` and the desktop entry) and a full pre-upgrade backup under `~/.local/share/jdm/backups/`.** The backup directory contains `firefox-profile-and-config.tar.gz`, `firefox.desktop.orig` and `ROLLBACK.txt`. To roll back: close Firefox, remove the upgraded profile folder, extract the tarball into `~/.config/mozilla/firefox/`, restore `/usr/share/applications/firefox.desktop` from the backup, remove `~/.local/share/applications/firefox.desktop` and `/usr/local/bin/firefox-jdm` plus the `/usr/local/bin/firefox` symlink, then start Firefox 162 again.
+
+### B. Permanent installation on standard Firefox via AMO signing
+
+If you want to stay on standard Firefox release, sign the archive as an **unlisted** add-on (it stays out of public search):
+
+1. Create API credentials at <https://addons.mozilla.org/developers/addon/api/key/>.
+2. Sign with [`web-ext`](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign):
+
+```bash
+npx web-ext sign --source-dir extension --artifacts-dir web-ext-artifacts --channel=unlisted \
+  --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+```
+
+3. Install the resulting signed `.xpi` from `web-ext-artifacts/` through `about:addons` → gear icon → **Install Add-on From File…**, or sideload it with the helper without touching security prefs:
+
+```bash
+./scripts/install-firefox-permanent.sh --profile "<profile-dir>" --xpi web-ext-artifacts/<signed-file>.xpi --signed
+```
+
+For managed fleets, Mozilla's Enterprise `ExtensionSettings` policy (`installation_mode: force_installed` with an `install_url`) can preinstall the **signed** XPI. Note: on standard release Firefox 162 a forced local unsigned XPI was rejected even with `xpinstall.signatures.required=false`; sign first.
+
+### C. Temporary add-on (quick test / development)
 
 1. Start JDM and make sure the status bar shows **Browser bridge online · 127.0.0.1:7380** (or another port if you changed it).
 2. Open `about:debugging#/runtime/this-firefox` in Firefox.
@@ -20,17 +92,7 @@ The extension is **not signed** with Mozilla, so install it as a temporary add-o
    - `dist/jdm-firefox-1.0.0.zip` (release archive)
    - `extension/manifest.json` from a source checkout
    - `~/.local/share/jdm/extension/manifest.json` after running `scripts/install-linux.sh`
-5. The JDM icon appears in the toolbar. Temporary add-ons are removed when Firefox exits — repeat this step after restarting Firefox.
-
-### Sign for permanent installation (optional)
-
-If you have a Mozilla Add-ons account, you can sign the archive with [`web-ext`](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign):
-
-```bash
-npx web-ext sign --source-dir extension --artifacts-dir web-ext-artifacts --channel=unlisted
-```
-
-Install the resulting `.xpi` through `about:addons` (or Firefox will offer to install it when you open the signed file). Unlisted signing keeps the add-on out of public search results.
+5. The JDM icon appears in the toolbar. Temporary add-ons are removed when Firefox exits — use option A or B for a permanent install.
 
 ## Pairing with JDM
 
@@ -223,4 +285,4 @@ On Linux, `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` is required for Selenium's chrome c
 - **POST-generated downloads:** Firefox's `downloads` API exposes only the URL, not a request body. If a site starts a download via a form POST, the extension hands the URL to JDM, which fetches it with GET. If the server rejects GET, Firefox's paused copy is resumed (safe fallback); if the server returns different content with a 2xx response, JDM accepts and downloads that response. Auto-capture is best suited to ordinary GET/download links.
 - **Non-HTTP(S) URLs:** `blob:`, `data:`, `file:` and browser-internal downloads are left entirely to Firefox.
 - **Small-file race:** a very small file can finish in the milliseconds before `pause()` takes effect; in that case there may briefly be two copies and the browser copy is not removable.
-- **Unsigned archive:** permanent installation requires signing with Mozilla; temporary add-ons disappear when Firefox exits.
+- **Unsigned archive:** permanent installation on standard Firefox release requires Mozilla signing (option B). Without signing, use Developer Edition, Nightly or ESR (option A); `about:debugging` temporary add-ons disappear when Firefox exits.

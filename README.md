@@ -92,21 +92,49 @@ This runs the Java and extension test suites, lints and packages the extension, 
 ./scripts/install-linux.sh
 ```
 
-The installer copies the application to `~/.local/share/jdm`, adds a `jdm` launcher to `~/.local/bin`, installs icons and a desktop entry, and places the Firefox extension (archive and unpacked copy) under `~/.local/share/jdm`. Use `PREFIX=/some/prefix ./scripts/install-linux.sh` for another prefix and `./scripts/install-linux.sh --uninstall` to remove it. Your downloads and `~/.jdm` data are left untouched by uninstall.
+The installer copies the application to `~/.local/share/jdm`, adds a `jdm` launcher to `~/.local/bin`, installs icons and an application-menu entry, creates a clickable **JDM** shortcut on your desktop (`~/Desktop/JDM.desktop`, skip with `--no-desktop-icon`), and places the Firefox extension (archive and unpacked copy) under `~/.local/share/jdm`. Use `PREFIX=/some/prefix ./scripts/install-linux.sh` for another prefix and `./scripts/install-linux.sh --uninstall` to remove the app, menu entry and desktop shortcut. Your downloads, `~/.jdm` data and `~/.local/share/jdm/backups` are left untouched by uninstall.
 
 ## Connect the Firefox extension
 
-The extension is shipped unsigned as `jdm-firefox-1.0.0.zip` (Firefox 142+).
+The extension is shipped unsigned as `jdm-firefox-1.0.0.zip` (Firefox 142+). Standard Firefox release builds refuse unsigned add-ons, so choose one of these installation routes:
+
+### A. Permanent, no Mozilla account — Firefox Developer Edition, Nightly or ESR
+
+Mozilla permits unsigned add-ons permanently in Firefox Developer Edition, Nightly and ESR. Install Developer Edition (or use your ESR/Nightly build), close Firefox, then run the helper script against your profile:
+
+```bash
+./scripts/install-firefox-permanent.sh \
+  --profile "$HOME/.config/mozilla/firefox/<random>.default-release" \
+  --xpi dist/jdm-firefox-1.0.0.zip \
+  --firefox-bin /path/to/firefox-developer-edition/firefox
+```
+
+Find `<profile>` at `about:support` → **Profile Folder**. The script backs up the files it touches, copies the XPI to `<profile>/extensions/jdm@codyedwin.dev.xpi`, sets the required `user.js` preferences (`xpinstall.signatures.required=false`, whitelist off, sideload auto-disable off), refuses standard Firefox release binaries, and refuses a profile that is in use. Restart that Firefox: the extension is installed permanently (`location: app-profile`) and survives every restart. Undo with `--uninstall`; preview with `--dry-run`.
+
+> **On the current machine:** JDM's setup uses `/opt/firefox-developer-edition` (163.0b7) through `/usr/local/bin/firefox-jdm` (also wired as `firefox` and the desktop/menu launcher) with the existing profile, which was backed up first under `~/.local/share/jdm/backups/`. The extension is installed permanently there.
+
+### B. Permanent on standard Firefox — sign as an unlisted AMO add-on
+
+If you need to stay on standard Firefox release, sign the extension with a Mozilla Add-ons account (see [docs/EXTENSION.md](docs/EXTENSION.md#b-permanent-installation-on-standard-firefox-via-amo-signing)):
+
+```bash
+npx web-ext sign --source-dir extension --artifacts-dir web-ext-artifacts --channel=unlisted \
+  --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+```
+
+Then install the signed `.xpi` via `about:addons` → **Install Add-on From File…**, or sideload it with `./scripts/install-firefox-permanent.sh --profile <dir> --xpi <signed.xpi> --signed`.
+
+### C. Temporary test load — `about:debugging`
 
 1. Start the JDM desktop app.
 2. In JDM open **Settings → Browser integration** and click **Copy pairing code** (or copy the `JDM1.…` text directly).
-3. In Firefox open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and choose either `dist/jdm-firefox-1.0.0.zip`, the installed archive, or `extension/manifest.json` from a source checkout.
-4. Open the JDM extension's **Options** page, paste the pairing code, and click **Pair & save**. The status pill turns green and shows **Connected**.
-5. Download something in Firefox. JDM takes over automatically and the Firefox copy disappears. If JDM is not reachable, Firefox resumes and keeps the download.
+3. In Firefox open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and choose `dist/jdm-firefox-1.0.0.zip` or `extension/manifest.json`. Temporary add-ons are removed when Firefox exits.
 
-Automatic capture is on by default. You can also right-click any link and choose **Download with JDM**, or use the toolbar popup to send a URL manually. A full walkthrough, badge states, permissions, signing notes and troubleshooting are in [docs/EXTENSION.md](docs/EXTENSION.md).
+### Pair and use
 
-> **Temporary add-ons and Firefox restarts:** add-ons loaded through `about:debugging` are removed when Firefox closes. Reload the archive after a restart, or sign the extension for permanent installation with `web-ext sign` / addons.mozilla.org.
+Whatever route you chose, open the JDM extension's **Options** page, paste the pairing code, and click **Pair & save**. The status pill turns green and shows **Connected**. Then download something in Firefox: JDM takes over automatically and the Firefox copy disappears. If JDM is not reachable, Firefox resumes and keeps the download.
+
+Automatic capture is on by default. You can also right-click any link and choose **Download with JDM**, or use the toolbar popup to send a URL manually. A full walkthrough, badge states, permissions, installation details and troubleshooting are in [docs/EXTENSION.md](docs/EXTENSION.md).
 
 ## Using JDM
 
@@ -228,12 +256,16 @@ More detail — state machine, database schema, locking, redirect/header policy 
 | `npm run lint:extension` | Runs `web-ext lint` (0 errors, 0 warnings expected). |
 | `npm run build:extension` | Packages `dist/jdm-firefox-1.0.0.zip` (tests excluded). |
 | `npm run test:extension-e2e` | Optional real-Firefox end-to-end test (headless Firefox + geckodriver): installs the zip temporarily, pairs via the Options page, sends a URL from the popup, verifies automatic capture on `http://localhost` (HttpOnly cookie forwarded, exactly 4 range requests with `If-Range`, browser copy cancelled), the offline fallback and manual settings. Requires Firefox 142+ and `geckodriver` on `PATH`. |
+| `bash scripts/test-install-firefox-permanent.sh` | Offline self-test for the permanent Firefox installer using a temporary profile and fake Firefox binaries (7 checks; requires `dist/jdm-firefox-*.zip`). |
 | `./scripts/generate-screenshots.sh` | Re-renders all README screenshots offscreen from the real Swing components. Requires a graphical session. |
 | `./scripts/build-release.sh` | Runs the full verification, packages the extension and writes `dist/` artifacts with `SHA256SUMS`. |
+| `./scripts/install-firefox-permanent.sh --help` | Permanently sideloads the extension into a Developer Edition/Nightly/ESR profile (or a signed XPI into any profile), with backups and `--uninstall`. |
 
 **Java test coverage** (JUnit 5, embedded range-capable HTTP server; 71 tests): segmented completion and byte/SHA checks, no-range single streams, lying range servers, pause/resume across manager restart, ETag changes while paused and between probe and segment requests (strong and weak-only), strong-validator `If-Range` on every ranged request, weak ETag exclusion from `If-Range`, weak-comparison 206 ETag checks, chunked replacement body length validation, concurrent same-name downloads, probe and worker retries/exhaustion, explicit retry after server recovery, expected-checksum mismatch, queue concurrency limit, global speed limiter, queued pause, active cancellation cleanup, auto-resume enabled/disabled, Content-Disposition collisions and name hints, empty and chunked files, malformed 206 HEAD fallback, permanent HTTP errors, in-place API token rotation, config read-only/temp-file/directory permissions, pairing/filename/hash/speed-limiter units, SQLite repository, and API auth/CRUD/validation tests.
 
-**Extension E2E**: the optional Selenium test runs against real headless Firefox and a live JDM `--headless` instance. It verifies temporary install, pairing, popup handoff, automatic capture on the non-loopback-literal hostname `localhost` (HttpOnly cookie forwarded, exactly 4 range requests with `If-Range`, browser copy cancelled, SHA-256 verified), offline fallback to Firefox, and manual port restore. See [docs/EXTENSION.md](docs/EXTENSION.md#testing-the-extension).
+**Extension E2E**: the optional Selenium test runs against real headless Firefox (including Firefox Developer Edition 163) and a live JDM `--headless` instance. It verifies installation, pairing, popup handoff, automatic capture on the non-loopback-literal hostname `localhost` (HttpOnly cookie forwarded, exactly 4 range requests with `If-Range`, browser copy cancelled, SHA-256 verified), offline fallback to Firefox, and manual port restore. See [docs/EXTENSION.md](docs/EXTENSION.md#testing-the-extension).
+
+**Permanent-install self-test**: `bash scripts/test-install-firefox-permanent.sh` exercises the permanent installer in a temporary profile — install, idempotent reinstall, release-Firefox rejection for unsigned archives, `--signed` mode, dry-run, uninstall and in-use profile refusal.
 
 ### Project layout
 
@@ -249,7 +281,8 @@ src/main/java/dev/jdm/
 src/test/java/dev/jdm/     JUnit 5 tests + TestHttpServer fixture
 extension/                 Firefox MV3 WebExtension (core.js, background.js, popup, options, tests)
 docs/                      EXTENSION.md, API.md, ARCHITECTURE.md, screenshots
-scripts/                   smoke_e2e.py, extension_e2e.js, build-release.sh, install-linux.sh, screenshots
+scripts/                   smoke_e2e.py, extension_e2e.js, build-release.sh, install-linux.sh,
+                           install-firefox-permanent.sh, test-install-firefox-permanent.sh, screenshots
 .github/workflows/         CI and tag-driven release workflows
 ```
 

@@ -25,6 +25,8 @@ cd jdm
 npm ci
 npm run test:extension           # extension logic tests
 npm run lint:extension           # web-ext lint
+npm run build:extension          # dist/jdm-firefox-<version>.zip
+bash scripts/test-install-firefox-permanent.sh   # permanent-install helper self-test
 ```
 
 Optional end-to-end checks:
@@ -85,6 +87,8 @@ Before opening a pull request, run:
 ./mvnw -B verify
 npm run test:extension
 npm run lint:extension
+npm run build:extension
+bash scripts/test-install-firefox-permanent.sh
 python3 scripts/smoke_e2e.py
 ```
 
