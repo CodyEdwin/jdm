@@ -47,6 +47,8 @@ class AppConfigTest {
         config.theme = "neon";
         config.maxRetries = 50;
         config.minSegmentSizeBytes = 1;
+        config.retryBaseDelayMillis = 1;
+        config.checkpointIntervalMillis = 1;
         config.downloadDirectory = "  ";
         config.normalize();
         assertEquals(16, config.connectionsPerDownload);
@@ -57,6 +59,8 @@ class AppConfigTest {
         assertEquals("light", config.theme);
         assertEquals(10, config.maxRetries);
         assertEquals(1024, config.minSegmentSizeBytes);
+        assertEquals(10, config.retryBaseDelayMillis);
+        assertEquals(250, config.checkpointIntervalMillis, "checkpoints have an effective 250 ms minimum");
         assertEquals(AppPaths.defaultDownloadDir().toString(), config.downloadDirectory);
     }
 

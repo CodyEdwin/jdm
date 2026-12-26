@@ -162,6 +162,27 @@ class DownloadManagerTest {
     }
 
     @Test
+    void weakEtagChangeOn206RestartsInsteadOfMixingBytes() throws Exception {
+        byte[] oldData = TestHttpServer.pattern(800_000, 48);
+        byte[] newData = TestHttpServer.pattern(800_000, 49);
+        try (TestHttpServer server = new TestHttpServer(oldData, "W/\"weak-flip-v1\"")) {
+            // Only weak ETags are available, so If-Range is not sent. The 206 response ETag must
+            // still be compared (weak comparison) to notice that the representation changed.
+            server.armChangingFlip(2, newData, "W/\"weak-flip-v2\"");
+            DownloadSnapshot queued = manager.enqueue(server.url("/changing/weak-flip.bin"), null, null, null, null);
+            DownloadSnapshot done = awaitTerminal(queued.id());
+            assertEquals(DownloadStatus.COMPLETED, done.status(), done.error());
+            assertEquals("W/\"weak-flip-v2\"", done.etag());
+            assertEquals(Hashing.sha256(newData), done.checksumSha256());
+            assertArrayEquals(newData, Files.readAllBytes(Path.of(done.filePath())));
+            assertNotEquals(Hashing.sha256(oldData), done.checksumSha256());
+            for (TestHttpServer.RecordedRequest request : server.requestsFor("/changing/weak-flip.bin")) {
+                assertNull(request.ifRange(), "weak ETags must never be sent in If-Range");
+            }
+        }
+    }
+
+    @Test
     void chunkedReplacementBodyIsNotTruncatedToTheStaleProbedSize() throws Exception {
         byte[] oldData = TestHttpServer.pattern(600_000, 44);
         byte[] newData = TestHttpServer.pattern(900_000, 45);

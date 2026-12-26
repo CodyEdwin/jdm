@@ -39,6 +39,7 @@ public final class AppConfig {
     public int maxRetries = 3;
     public long minSegmentSizeBytes = 256 * 1024;
     public long retryBaseDelayMillis = 500;
+    /** How often progress checkpoints are persisted while downloading (minimum 250 ms). */
     public long checkpointIntervalMillis = 500;
 
     public AppConfig() {}
@@ -142,7 +143,7 @@ public final class AppConfig {
         maxRetries = clamp(maxRetries, 0, 10);
         minSegmentSizeBytes = Math.max(1024, minSegmentSizeBytes);
         retryBaseDelayMillis = Math.max(10, retryBaseDelayMillis);
-        checkpointIntervalMillis = Math.max(25, checkpointIntervalMillis);
+        checkpointIntervalMillis = Math.max(250, checkpointIntervalMillis);
     }
 
     public long speedLimitBytesPerSecond() {

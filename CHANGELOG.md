@@ -21,7 +21,7 @@ The first public release of JDM — Java Download Manager.
 - **Download engine**
   - One-byte range GET probing with HEAD fallback; `Content-Disposition` (`filename*` included), final-URL redirect filename resolution and size/Accept-Ranges detection.
   - Multi-segment downloads with configurable connections (1–16), 64 KiB minimum segment size and automatic single-stream fallback for non-range servers.
-  - Per-segment part files and `Range` resume. Every ranged request (including initial segments and retries) carries `If-Range` using a strong ETag or Last-Modified (weak ETags are rejected for `If-Range`), 206 responses with a different strong ETag are discarded, and entity changes restart cleanly. Also detects servers that falsely advertise range support and chunked replacement bodies whose length differs from the probed size.
+  - Per-segment part files and `Range` resume. Every ranged request (including initial segments and retries) carries `If-Range` using a strong ETag or Last-Modified (weak ETags are never sent in `If-Range`), 206 responses whose ETag differs under weak comparison (including weak-only ETags) are discarded, and entity changes restart cleanly. Also detects servers that falsely advertise range support and chunked replacement bodies whose length differs from the probed size.
   - Pause/resume/cancel/retry, creation-order queue with concurrent-download limit, and pause/resume all.
   - Automatic retries with exponential backoff for probes and segments; retry count resets after forward progress; permanent 4xx errors fail fast.
   - Global token-bucket bandwidth limiter changeable at runtime.

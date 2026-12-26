@@ -248,10 +248,9 @@ final class DownloadTask {
             throw new DownloadException("Cannot create download directory " + directory + ": " + describe(e), false);
         }
         if (download.getFilePath() == null) {
-            String chosen = manager.uniqueTargetPath(directory, download.getFileName(), download.getId());
-            Path target = Paths.get(chosen);
-            download.setFileName(target.getFileName().toString());
-            download.setFilePath(chosen);
+            // Selection and assignment happen together under the manager lock, so two concurrent
+            // probes cannot both walk away believing they own the same not-yet-created path.
+            manager.reserveTargetPath(download, directory, download.getFileName());
         }
         saveCheckpointQuietly();
     }
@@ -598,9 +597,22 @@ final class DownloadTask {
     }
 
     private boolean responseEtagChanged(HttpResponse<?> response) {
-        String expected = strongEtag(download.getEtag());
-        String actual = strongEtag(HttpSupport.firstHeader(response, "ETag"));
+        // Detection uses weak comparison (ignoring a W/ prefix) so even a weak-only ETag exposes a
+        // changed representation on 206; If-Range itself still never carries weak ETags.
+        String expected = etagValue(download.getEtag());
+        String actual = etagValue(HttpSupport.firstHeader(response, "ETag"));
         return expected != null && actual != null && !expected.equals(actual);
+    }
+
+    private static String etagValue(String etag) {
+        if (etag == null) {
+            return null;
+        }
+        String trimmed = etag.trim();
+        if (trimmed.regionMatches(true, 0, "W/", 0, 2)) {
+            trimmed = trimmed.substring(2).trim();
+        }
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private long streamToFile(InputStream in, RandomAccessFile raf, int index, long downloaded, long maxBytes,

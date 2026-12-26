@@ -87,7 +87,7 @@ Why GET first instead of HEAD? Many CDNs reject or misreport HEAD; a one-byte ra
   - remainder bytes are spread one each over the first segments so lengths sum exactly to `size`.
 - Everything else → one segment `[0, size-1]` or `[0, -1]` for unknown length.
 
-Probe metadata is applied to `Download` (size, ranges, ETag, Last-Modified, resolved filename). The final output path is reserved via `DownloadManager.uniqueTargetPath`, which uses `FileNames.unique` while also treating paths already assigned to other download records (including not-yet-finished ones) as taken. The reservation scan runs under the manager lock so two concurrent probes cannot pick the same path; publication at completion repeats the check for external races.
+Probe metadata is applied to `Download` (size, ranges, ETag, Last-Modified, resolved filename). The final output path is reserved via `DownloadManager.reserveTargetPath`: under the manager lock it chooses a path with `FileNames.unique` (also treating paths already assigned to other download records, including not-yet-finished ones, as taken) **and stores it on the download before releasing the lock**. Two concurrent probes therefore cannot both reserve the same path; publication at completion repeats the check for external races.
 
 ### Workers
 
@@ -103,7 +103,7 @@ Per attempt, a worker:
    - `If-Range` on **every** ranged request (including offset 0 and retries): the strong stored ETag, or `Last-Modified` when the ETag is weak/missing. Weak ETags (`W/"…"`) are never sent in `If-Range` (RFC 9110 forbids it). This means an entity change between probing and the first segment request produces a `200` full response instead of `206` bytes from the new entity;
    - stored headers (Cookie, Referer, User-Agent, …) and forced `Accept-Encoding: identity`.
 3. Handles the response:
-   - **`206`**: validates `Content-Range` start == requested offset, end within the planned segment, and total == planned size (if both known). If a strong ETag was stored and the response carries a different strong ETag, it aborts with `EntityChangedException` (covers servers that ignore `If-Range`). Streams exactly the expected number of bytes through the speed limiter, writing 64 KiB buffer chunks, updating progress after each write. A short body is a retryable failure.
+   - **`206`**: validates `Content-Range` start == requested offset, end within the planned segment, and total == planned size (if both known). If the stored ETag and the response ETag differ under weak comparison (ignoring a `W/` prefix), it aborts with `EntityChangedException`; this covers servers that ignore `If-Range` and weak-only ETag servers where `If-Range` cannot be sent. Streams exactly the expected number of bytes through the speed limiter, writing 64 KiB buffer chunks, updating progress after each write. A short body is a retryable failure.
    - **`200`**: allowed only when the planned download is a single full segment starting at 0. A present `Content-Length` is checked against the planned size; validators are refreshed; the part is truncated to zero and the full body is written from offset 0. If the planned size is known but the `200` has **no** `Content-Length` (chunked replacement), the body is read to EOF rather than truncated at the stale size, and a final length different from the planned size raises `EntityChangedException` (fresh probe + restart). In a multi-segment plan a `200` means the server ignored ranges → `RangeUnsupportedException`.
    - **`416`**: `EntityChangedException` (the remote entity shrank/changed).
    - **`408/425/429/5xx`**: retryable segment failure; other statuses: permanent failure.
@@ -116,7 +116,7 @@ A failure (range ignored, entity changed, permanent HTTP error) sets `abortReque
 
 `DownloadTask.runWorkersAndWait` starts workers, then loops every ≤200 ms:
 
-- Samples aggregate progress every 250 ms to update `speedBps`, and persists a checkpoint once per `checkpointIntervalMillis` (default 500 ms, clamped to ≥ 25 ms).
+- Samples aggregate progress every 250 ms to update `speedBps`, and persists a checkpoint once per `checkpointIntervalMillis` (default 500 ms, clamped to ≥ 250 ms; the configured value is normalised on load).
 - On the first worker error, sets `abortRequested` and interrupts workers.
 - On pause/cancel, lets workers exit and only then propagates the signal, so all files are closed and final progress can be checkpointed.
 - Clears the orchestrator's own interrupt flag while waiting (control flags carry the state), avoiding busy-spins after pause interrupts the orchestrator thread.
@@ -127,7 +127,7 @@ Restart loop in `run()`:
 - `EntityChangedException` (from `If-Range` mismatch, 416, 206 ETag/total mismatch, size mismatch, or an unknown-length replacement body whose length differs) → reset progress, re-probe and retry (multi-segment if still advertised and no range rejection occurred).
 - More than 3 restarts → permanent failure ("Server ignored byte-range requests repeatedly" / "Remote file changed repeatedly while downloading").
 
-Combined with `If-Range` on every ranged request and the 206 ETag check, a same-size entity change between probing and segment requests cannot mix old and new bytes as long as the server supplies a strong validator or Last-Modified (or echoes a different strong ETag). A server with no usable validator at all can still change undetected unless an expected SHA-256 is supplied.
+Combined with `If-Range` on every ranged request and the 206 ETag check, a same-size entity change between probing and segment requests cannot mix old and new bytes as long as the server supplies a strong ETag/Last-Modified (used in `If-Range`) or echoes a different ETag on 206 (weak comparison, so weak-only ETags are covered too). A server that supplies no ETag and no Last-Modified at all can still change undetected unless an expected SHA-256 is supplied.
 
 ### Pause, resume, cancel, retry
 
@@ -271,7 +271,7 @@ CREATE TABLE segments (
 ## Configuration and platform notes
 
 - `~/.jdm` can be relocated with `--home <dir>` or `-Djdm.home=<dir>`; tests always use temporary directories. The home and `parts` directories are created owner-only (`0700`); SQLite DB/WAL/SHM files and part files/directories are set owner-only (`0600`/`0700`). `config.json` is written atomically via a **unique** same-directory temp file (`config.json.tmp-<uuid>`) created with `rw-------` from the start and moved with `ATOMIC_MOVE` when available. CLI `--add`/`--list` use `AppConfig.loadReadOnly`, so they never rewrite or create the config file.
-- Config normalisation clamps connections 1–16, concurrency 1–10, port 1–65535 (invalid → 7380), speed ≥ 0, retries 0–10, segment threshold ≥ 1024 bytes, retry base ≥ 10 ms, checkpoint ≥ 25 ms, and regenerates invalid/missing tokens. Corrupt JSON is backed up as `config.json.corrupt-<timestamp>.bak` and defaults are created.
+- Config normalisation clamps connections 1–16, concurrency 1–10, port 1–65535 (invalid → 7380), speed ≥ 0, retries 0–10, segment threshold ≥ 1024 bytes, retry base ≥ 10 ms, checkpoint ≥ 250 ms, and regenerates invalid/missing tokens. Corrupt JSON is backed up as `config.json.corrupt-<timestamp>.bak` and defaults are created.
 - The application requires Java 21 (virtual threads for the API server, records, pattern matching/switch expressions, `HttpClient`). SQLite JDBC bundles native SQLite binaries for common platforms.
 - Maven Shade builds a single shaded JAR with `Main-Class: dev.jdm.Jdm`, merged `META-INF/services` (JDBC driver), dependency signatures stripped, `Multi-Release: true`. Maven wrapper 3.4.0 downloads Maven 3.9.16.
 
@@ -282,7 +282,7 @@ CREATE TABLE segments (
 | Utilities/config/model | `FileNamesTest`, `ContentDispositionTest`, `HashingAndFormatsTest`, `PairingCodeTest`, `AppConfigTest`, `SpeedLimiterTest` |
 | Persistence | `DownloadRepositoryTest` (round-trip snapshots, headers, segments, upsert, ordering, delete, corrupt rows) |
 | HTTP probe/support | `HttpProbeTest` against `TestHttpServer` (ranges, no ranges, redirects + final filename, Content-Disposition hostile names, HEAD fallback, empty/chunked, error classification, cross-origin cookie stripping, header sanitisation, Content-Range parsing) |
-| Engine | `DownloadManagerTest` (23 integration tests; see README for the list) using real HTTP requests to the embedded server, real SQLite files and real timers/retries |
+| Engine | `DownloadManagerTest` (24 integration tests; see README for the list) using real HTTP requests to the embedded server, real SQLite files and real timers/retries |
 | API | `ApiServerTest` (token auth and in-place rotation, CORS preflight, create/list/get/delete, header forwarding, pause/resume/retry state conflicts, validation and routing) |
 | Extension logic | `extension/test/core.test.js` + `extension/test/background.test.js` (20 Node tests: Java-compatible pairing fixture, mocked fetch, jsdom-free `vm` background tests for accept/cancel/erase, fallback resume, cancel-failure no-resume, skip paths and context-menu handoff) |
 | Extension packaging | `web-ext lint` (0 errors/0 warnings) and dynamic `npm run build:extension` |
@@ -290,7 +290,7 @@ CREATE TABLE segments (
 | Real browser | `scripts/extension_e2e.js` — headless Firefox + Selenium + geckodriver against the built zip and real JDM `--headless`: pairing, popup handoff, automatic capture on `http://localhost` with HttpOnly cookie forwarding, exact 4 range requests + `If-Range`, browser copy cancelled, offline fallback, manual restore |
 | UI | `scripts/generate-screenshots.sh` renders production components offscreen for visual review; screenshots are committed under `docs/assets/screenshots` |
 
-The HTTP test double (`TestHttpServer`) supports ranges, ETag/If-Range-change responses, automatic entity flips after a chosen request count (for probe→worker races), a chunked-replacement swap endpoint, malformed-206/HEAD-fallback endpoint, lying range support, injectable 503 failures (first N or after N), throttling, cookie/header observation, chunked responses, HEAD-only/405 endpoints and request concurrency tracking. Engine tests use short retry/checkpoint intervals (10–50 ms) and bounded waits (`awaitIdle`, polling with timeouts) for deterministic, reasonably fast runs (full Maven suite ≈ 25 s on the development machine; 70 tests total).
+The HTTP test double (`TestHttpServer`) supports ranges, ETag/If-Range-change responses, automatic entity flips after a chosen request count (for probe→worker races), a chunked-replacement swap endpoint, malformed-206/HEAD-fallback endpoint, lying range support, injectable 503 failures (first N or after N), throttling, cookie/header observation, chunked responses, HEAD-only/405 endpoints and request concurrency tracking. Engine tests use short retry base delays (10–50 ms), 250 ms checkpoints and bounded waits (`awaitIdle`, polling with timeouts) for deterministic, reasonably fast runs (full Maven suite ≈ 25 s on the development machine; 71 tests total).
 
 ## Trade-offs and limitations
 

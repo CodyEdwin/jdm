@@ -696,27 +696,46 @@ public final class DownloadManager implements AutoCloseable {
     }
 
     /**
-     * Chooses a collision-free target path while also treating paths reserved by other records
-     * (including not-yet-finished downloads) as taken. Runs under the manager lock so concurrent
-     * task planning cannot reserve the same path.
+     * Atomically chooses a collision-free target path (treating paths assigned to other records as
+     * taken) and stores it on {@code download} before releasing the manager lock. This is the
+     * planning-time reservation; concurrent probes cannot both reserve the same path.
+     */
+    String reserveTargetPath(Download download, Path directory, String fileName) {
+        synchronized (lock) {
+            String chosen = uniqueTargetPathLocked(directory, fileName, download.getId());
+            Path target = Paths.get(chosen);
+            download.setFileName(target.getFileName().toString());
+            download.setFilePath(chosen);
+            return chosen;
+        }
+    }
+
+    /**
+     * Chooses a collision-free target path for {@code excludeDownloadId}, treating paths assigned to
+     * other records (including not-yet-finished downloads) as taken. Used at publication time if
+     * the preferred path is already occupied.
      */
     String uniqueTargetPath(Path directory, String fileName, String excludeDownloadId) {
         synchronized (lock) {
-            Path target = FileNames.unique(directory, fileName, candidate -> {
-                String normalized = candidate.toAbsolutePath().normalize().toString();
-                for (Download other : downloads.values()) {
-                    if (other.getId().equals(excludeDownloadId)) {
-                        continue;
-                    }
-                    String reserved = other.getFilePath();
-                    if (reserved != null && reserved.equals(normalized)) {
-                        return true;
-                    }
-                }
-                return false;
-            });
-            return target.toAbsolutePath().normalize().toString();
+            return uniqueTargetPathLocked(directory, fileName, excludeDownloadId);
         }
+    }
+
+    private String uniqueTargetPathLocked(Path directory, String fileName, String excludeDownloadId) {
+        Path target = FileNames.unique(directory, fileName, candidate -> {
+            String normalized = candidate.toAbsolutePath().normalize().toString();
+            for (Download other : downloads.values()) {
+                if (other.getId().equals(excludeDownloadId)) {
+                    continue;
+                }
+                String reserved = other.getFilePath();
+                if (reserved != null && reserved.equals(normalized)) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        return target.toAbsolutePath().normalize().toString();
     }
 
     private void cleanupPartsQuietly(Download download) {
