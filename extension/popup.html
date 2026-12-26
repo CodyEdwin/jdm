@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JDM</title>
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="popup-header">
+        <div class="brand">
+          <img src="icons/icon-48.png" alt="" width="36" height="36" />
+          <div>
+            <div class="brand-title">JDM</div>
+            <div class="brand-sub">Java Download Manager</div>
+          </div>
+        </div>
+        <span id="statusPill" class="pill pill-neutral">Checking…</span>
+      </header>
+      <p id="statusDetail" class="status-line">Looking for the JDM desktop app…</p>
+
+      <section id="setupBanner" class="setup-banner hidden">
+        <strong>Pair with JDM to start</strong>
+        <span>Copy the pairing code from JDM <em>Settings → Browser integration</em> and paste it into the extension options.</span>
+        <button id="openSetupButton" class="btn btn-primary btn-sm" type="button">Open setup</button>
+      </section>
+
+      <section class="card">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Automatic capture</div>
+            <div class="setting-desc">Send new Firefox downloads straight to JDM. If JDM is offline, Firefox keeps them.</div>
+          </div>
+          <label class="switch" title="Toggle automatic capture">
+            <input id="autoCaptureToggle" type="checkbox" aria-label="Automatic capture" />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="form-title">Send a file URL to JDM</h2>
+        <form id="sendForm" novalidate>
+          <div class="send-row">
+            <input
+              id="urlInput"
+              class="input"
+              type="url"
+              inputmode="url"
+              placeholder="https://example.com/file.zip"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="File URL"
+            />
+            <button id="sendButton" class="btn btn-primary" type="submit">Send</button>
+          </div>
+        </form>
+        <p class="hint" style="margin-top: 8px">
+          Tip: right-click any link in Firefox and choose <strong>Download with JDM</strong>.
+        </p>
+      </section>
+
+      <div id="feedback" class="notice feedback hidden" role="status"></div>
+
+      <footer class="footer">
+        <span id="versionLabel">JDM extension</span>
+        <button id="optionsButton" class="btn btn-ghost" type="button">Options</button>
+      </footer>
+    </main>
+    <script src="core.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

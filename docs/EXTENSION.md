@@ -1,0 +1,213 @@
+# JDM Firefox Extension Guide
+
+The JDM Firefox extension connects Firefox 142+ to the JDM desktop app. It is a Manifest V3 WebExtension with one job: get browser downloads into JDM without ever losing a download when JDM is not available.
+
+- **Archive:** `dist/jdm-firefox-1.0.0.zip` (built by `npm run build:extension`, also attached to GitHub releases)
+- **Source:** [`extension/`](../extension)
+- **Add-on ID:** `jdm@codyedwin.dev`
+- **Minimum Firefox:** 142
+
+## Installation
+
+The extension is **not signed** with Mozilla, so install it as a temporary add-on for development and personal use, or sign it for permanent installation.
+
+### Load a temporary add-on (recommended for now)
+
+1. Start JDM and make sure the status bar shows **Browser bridge online · 127.0.0.1:7380** (or another port if you changed it).
+2. Open `about:debugging#/runtime/this-firefox` in Firefox.
+3. Click **Load Temporary Add-on…**.
+4. Select one of:
+   - `dist/jdm-firefox-1.0.0.zip` (release archive)
+   - `extension/manifest.json` from a source checkout
+   - `~/.local/share/jdm/extension/manifest.json` after running `scripts/install-linux.sh`
+5. The JDM icon appears in the toolbar. Temporary add-ons are removed when Firefox exits — repeat this step after restarting Firefox.
+
+### Sign for permanent installation (optional)
+
+If you have a Mozilla Add-ons account, you can sign the archive with [`web-ext`](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign):
+
+```bash
+npx web-ext sign --source-dir extension --artifacts-dir web-ext-artifacts --channel=unlisted
+```
+
+Install the resulting `.xpi` through `about:addons` (or Firefox will offer to install it when you open the signed file). Unlisted signing keeps the add-on out of public search results.
+
+## Pairing with JDM
+
+Pairing transfers the local API port and the per-install token from JDM to the extension as one copy/paste code.
+
+1. In JDM open **Settings → Browser integration** (or click the browser bridge text in the status bar).
+2. Click **Copy pairing code**. The code looks like `JDM1.eyJ2IjoxLCJwb3J0Ijo…`.
+3. In Firefox open the extension's **Options** page (toolbar popup → **Options**, or `about:addons` → JDM → Preferences).
+4. Paste the code into **Pairing code** and click **Pair & save**.
+5. The status pill turns green (**Connected**) and the page shows the JDM API URL. The toolbar badge changes to **ON**.
+
+What the pairing code contains: `JDM1.` followed by base64url-encoded JSON `{"v":1,"port":7380,"token":"…"}`. It is parsed locally by the extension; nothing is sent anywhere. Treat it like a password because it contains the API token.
+
+### Manual connection settings
+
+Expand **Manual connection settings** on the Options page to edit the port and API token directly. Both fields are validated (port 1–65535; token 16–128 URL-safe characters). This is useful for automation or if you copy the token from `~/.jdm/config.json`.
+
+### Changing or revoking access
+
+- In JDM **Settings → Browser integration**, click **Regenerate token** and save. Every existing pairing stops working until you paste a new pairing code into the extension.
+- In the extension Options, click **Clear pairing** to remove the stored token.
+- Disabling **Enable browser integration** in JDM stops the API server; the extension falls back to Firefox downloads until it is re-enabled.
+
+## Using the extension
+
+### Automatic capture
+
+When a download starts in Firefox (link click, Save link as, direct file URL, etc.):
+
+1. The extension's background event page receives `downloads.onCreated`.
+2. If the extension is paired, automatic capture is on, and the URL is `http://` or `https://`, it pauses the Firefox download and reads the download item.
+3. It gathers matching cookies for the URL (including HttpOnly cookies) from the same cookie store, the referrer (only when it is an HTTP(S) URL) and the browser's user agent.
+4. It sends `POST /api/v1/downloads` to JDM with the URL, suggested filename and headers.
+5. If JDM returns `201 Created`, the extension cancels and erases the Firefox download. JDM downloads the file with its own parallel/resumable engine.
+6. If JDM is unreachable, times out or rejects the request, the extension resumes the paused Firefox download. Your download continues exactly as it would without the extension.
+
+Firefox reports a paused download as `interrupted` (with `canResume`), so the extension checks the state *before* pausing and only treats pre-existing completed/interrupted downloads as not capturable. The pause-first order closes the race where a small file finishes before the handoff request returns.
+
+Status bar messages and notifications:
+
+- **Success (automatic):** no notification is shown; JDM handles completion notifications itself.
+- **Failure (automatic):** if **Failure notifications** is enabled, one notification with the ID `jdm-handoff-failure` is shown/updated explaining that Firefox kept the download. Repeated failures replace the previous notification rather than stacking.
+
+### Context menu
+
+Right-click any link on a page and choose **Download with JDM**. The extension:
+
+- forwards the link URL, cookies for that URL, the page URL as referrer and your user agent to JDM;
+- shows a notification (“Sent to JDM” or the error) and refreshes the toolbar badge.
+
+If the extension is not paired yet, choosing the menu item opens the Options page instead. The context menu item is present even when automatic capture is turned off.
+
+### Toolbar popup
+
+Click the JDM toolbar icon to open the popup:
+
+- **Status pill and line:** Checking… / Connected / Offline / Not paired, with the API address or an explanation.
+- **Automatic capture switch:** turns automatic capture on or off. The setting is saved immediately. The switch is disabled until the extension is paired.
+- **Send a file URL to JDM:** paste or type any HTTP(S) URL and press **Send**. The popup attaches cookies for that URL and posts it to JDM; success shows “Added to JDM: filename”.
+- **Options:** opens the full settings page in a tab.
+
+When the active tab is already a direct file URL (its path ends in a file extension such as `.zip` or `.pdf`), the popup pre-fills the input with that URL. Ordinary web pages are not pre-filled.
+
+### Toolbar badge
+
+| Badge | Colour | Meaning |
+| --- | --- | --- |
+| `ON` | Green | Paired, JDM reachable, automatic capture enabled. |
+| `OFF` | Grey | Paired and JDM reachable, but automatic capture is switched off. Manual context-menu and popup handoff still work. |
+| `!` | Red | Paired, but JDM is not answering on the configured port. Firefox will keep downloads until JDM is back. |
+| *(empty)* | — | Not paired yet. Click the toolbar icon and follow the setup banner. |
+
+The badge is refreshed when the extension starts or installs, when settings change, after handoff attempts, when the popup sends a refresh message, and once a minute via the `jdm-health` alarm.
+
+### Options page
+
+- **Connection banner:** current status, API address, and a **Test connection** button.
+- **Pair with JDM:** pairing-code box, **Pair & save**, **Clear pairing**, and collapsible manual settings.
+- **Behaviour:** Automatic capture and Failure notifications switches (saved automatically with inline confirmation).
+- **How it works / Quick checklist:** short explanations of the handshake and requirements.
+
+## Permissions explained
+
+| Permission | Why it is needed |
+| --- | --- |
+| `downloads` | Observe new browser downloads (`onCreated`), pause/resume/cancel/erase them during handoff, and inspect their state/filename. |
+| `cookies` | Forward cookies for the download URL so authenticated downloads (behind logins) work when JDM fetches them. Cookies are read only for the URL being handed off and the matching cookie store. |
+| `storage` | Store settings (port, token, automatic capture, notifications) locally via `browser.storage.local`. |
+| `contextMenus` | Add the **Download with JDM** link menu item. |
+| `notifications` | Tell you when JDM could not be reached and Firefox kept a download, and confirm manual handoffs. |
+| `alarms` | Refresh the toolbar badge periodically so `ON`/`!` reflects whether JDM is running. |
+| `tabs` | Read the active tab URL in the popup so direct file URLs can be pre-filled. |
+| Host permission `http://127.0.0.1/*` | Call the local JDM API on the configured port. No other host is ever contacted. |
+
+The manifest declares `browser_specific_settings.gecko.data_collection_permissions.required = ["none"]`: the extension collects and transmits no data anywhere except to your own JDM instance on `127.0.0.1`.
+
+## How the handoff works
+
+```text
+Firefox downloads.onCreated(item)
+        │
+        ├─ autoCapture off / not paired / non-http(s) URL ─────────────▶ return (Firefox keeps it)
+        │
+        ├─ search(item.id) ── state !== "in_progress" ──────────────────▶ return (already finished/interrupted)
+        │
+        ├─ pause(item.id)  (failure here is tolerated)
+        │
+        ├─ cookies.getAll({url, storeId}) + buildHandoffPayload()
+        │
+        ├─ POST http://127.0.0.1:<port>/api/v1/downloads  (X-JDM-Token)
+        │       │
+        │       ├─ network error / timeout / non-2xx ──▶ resume(item.id) if paused; notify; badge refresh
+        │       │
+        │       └─ 201 { id, fileName, ... }
+        │                 │
+        │                 ├─ cancel(item.id); erase({ id })
+        │                 └─ refresh badge
+        ▼
+JDM probes the URL, stores the download, and runs the normal segmented engine.
+```
+
+On JDM's side, cookies and `Referer` are kept in the stored request headers. Redirects are followed manually: `Cookie`, `Authorization` and `Proxy-Authorization` are dropped when a redirect goes to a different scheme/host/port, and `Accept-Encoding` is forced to `identity` so ranges map 1:1 to stored bytes. See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
+
+## Testing the extension
+
+### Unit tests (always available)
+
+```bash
+npm ci
+npm run test:extension      # node --test extension/test/*.test.js
+npm run lint:extension      # web-ext lint (expects 0 errors, 0 warnings)
+npm run build:extension     # dist/jdm-firefox-1.0.0.zip
+```
+
+The 14 Node tests cover pairing-code parsing (including a fixture generated by the Java encoder, proving cross-language compatibility), settings normalisation, URL/file filtering, payload construction, API request shape and error helpers.
+
+### Real-browser end-to-end test (optional)
+
+`scripts/extension_e2e.js` drives a real headless Firefox with Selenium:
+
+```bash
+npm ci
+./mvnw -B -DskipTests package
+npm run build:extension
+# Firefox 142+ and geckodriver must be installed:
+#   export FIREFOX_BIN=/usr/bin/firefox
+#   export PATH="/path/to/geckodriver:$PATH"
+npm run test:extension-e2e
+```
+
+The script starts its own range-capable media server and JDM `--headless` instance with an isolated data directory, launches headless Firefox with a temporary download folder, installs the built zip via `installAddon(..., true)`, and then checks:
+
+1. The temporarily installed add-on reports ID `jdm@codyedwin.dev` and the Options page pairs successfully with a live JDM instance.
+2. The popup shows **Connected** and hands a pasted URL to JDM; the file completes with the expected SHA-256.
+3. Clicking a download link on a test page is auto-captured: JDM receives 4 segmented range requests, completes the file with the expected SHA-256, and no copy remains in Firefox's download folder.
+4. After changing the extension's manual port to an unused port (JDM unreachable), a browser download falls back to Firefox and is saved intact in Firefox's download folder; JDM never receives it.
+5. Restoring the correct port reconnects without re-pairing.
+
+On Linux, `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` is required for Selenium's chrome context (the script sets it automatically). Screenshots of the popup and Options page are written to `target/extension-e2e/`. The script is part of CI in the `extension-e2e` job.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Popup says **Not paired** | Paste a pairing code from JDM **Settings → Browser integration** into the extension Options page and save. |
+| Popup says **Offline** | Start the JDM desktop app. Confirm the port in JDM Settings matches the extension's manual port. If you changed JDM's port, paste a fresh pairing code. |
+| Badge shows `!` while JDM is open | Another process may be using JDM's port (JDM reports “Browser bridge offline”); choose a free port in JDM Settings and re-pair. |
+| Download starts in Firefox instead of JDM | Check that **Automatic capture** is on (popup switch or Options). Confirm the extension is paired and the toolbar badge says `ON`. Non-HTTP(S) links (`blob:`, `data:`, `file:`) are intentionally left to Firefox. |
+| Downloaded file has the wrong name | JDM uses the browser's suggested filename when provided, otherwise `Content-Disposition` or the URL path. Remove the download and re-add it with an explicit `filename` through the API, or rename the completed file on disk. |
+| Duplicate file appears in both JDM and Firefox | A very small file may finish before the pause takes effect. JDM still completes its copy; delete whichever you do not want. |
+| Extension disappears after restarting Firefox | Temporary add-ons are not persistent. Load the zip again or sign the extension. |
+| “Load Temporary Add-on” rejects the zip | Make sure you built it with `npm run build:extension` (or use `extension/manifest.json` directly) and that Firefox is 142 or newer. |
+
+## Privacy
+
+- No analytics, telemetry, ads or remote servers.
+- Settings, including the API token, stay in `browser.storage.local` inside your Firefox profile.
+- Network traffic is limited to `http://127.0.0.1:<configured port>`.
+- Cookies for a download URL are forwarded only to your local JDM instance for that download. JDM strips them on cross-origin redirects.
+- Uninstalling the extension removes its storage; revoke the old token in JDM by regenerating it.

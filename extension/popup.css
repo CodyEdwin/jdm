@@ -1,0 +1,110 @@
+body {
+  width: 360px;
+  background: var(--bg);
+}
+
+.popup {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.status-line {
+  font-size: 12px;
+  color: var(--muted);
+  margin: -4px 0 0;
+  min-height: 18px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 13px;
+  box-shadow: var(--shadow);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-title {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.setting-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.form-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  margin: 0 0 8px;
+}
+
+.send-row {
+  display: flex;
+  gap: 8px;
+}
+
+.send-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.feedback {
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding-top: 2px;
+}
+
+.footer .btn {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.setup-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  background: var(--primary-soft);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  padding: 12px 13px;
+  font-size: 12.5px;
+}
+
+.setup-banner strong {
+  font-size: 13.5px;
+}
+
+.hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.45;
+}

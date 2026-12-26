@@ -1,0 +1,44 @@
+# Build output
+target/
+dist/
+*.class
+*.log
+
+# Maven wrapper download cache
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE / editor
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+nbproject/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Runtime data
+.jdm/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# OpenCode lifecycle/tooling state (local to the development session)
+.opencode/
+
+# Node / extension test artifacts
+node_modules/
+extension/node_modules/
+web-ext-artifacts/
+coverage/
+
+# Python caches from local smoke runs
+__pycache__/
+*.pyc
+
+# Local screenshots not meant for docs
+/screenshots/local-*

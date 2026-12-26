@@ -1,0 +1,17 @@
+{
+  "name": "jdm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "JDM — Java Download Manager. Node tooling for the Firefox extension (tests, lint, packaging).",
+  "license": "MIT",
+  "scripts": {
+    "test:extension": "node --test extension/test/*.test.js",
+    "test:extension-e2e": "node scripts/extension_e2e.js",
+    "lint:extension": "web-ext lint --source-dir extension --ignore-files \"test/**\" \"test\"",
+    "build:extension": "web-ext build --source-dir extension --ignore-files \"test/**\" \"test\" --artifacts-dir dist --filename jdm-firefox-1.0.0.zip --overwrite-dest"
+  },
+  "devDependencies": {
+    "selenium-webdriver": "^4.55.0",
+    "web-ext": "^10.10.0"
+  }
+}

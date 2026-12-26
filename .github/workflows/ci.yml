@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  java:
+    name: Java 21 · verify + E2E smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Make Maven wrapper executable
+        run: chmod +x mvnw
+
+      - name: Run Java tests and build the runnable JAR
+        run: ./mvnw -B verify
+
+      - name: End-to-end smoke test against the headless fat JAR
+        run: python3 scripts/smoke_e2e.py --jar target/jdm-1.0.0.jar
+
+      - name: Upload runnable JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: jdm-jar
+          path: target/jdm-1.0.0.jar
+          if-no-files-found: error
+
+  extension:
+    name: Firefox extension · tests + lint + package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install Node tooling
+        run: npm ci --no-audit --no-fund
+
+      - name: Run extension logic tests
+        run: npm run test:extension
+
+      - name: Lint the extension with web-ext
+        run: npm run lint:extension
+
+      - name: Build the extension archive
+        run: npm run build:extension
+
+      - name: Upload extension archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: jdm-firefox-extension
+          path: dist/jdm-firefox-1.0.0.zip
+          if-no-files-found: error
+
+  extension-e2e:
+    name: Firefox extension · real browser E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Set up Firefox
+        id: setup-firefox
+        uses: browser-actions/setup-firefox@v1
+        with:
+          firefox-version: latest
+
+      - name: Set up geckodriver
+        uses: browser-actions/setup-geckodriver@latest
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Make Maven wrapper executable
+        run: chmod +x mvnw
+
+      - name: Install Node tooling
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the runnable JAR and extension archive
+        run: |
+          ./mvnw -B -DskipTests package
+          npm run build:extension
+
+      - name: Run Selenium end-to-end test in headless Firefox
+        env:
+          FIREFOX_BIN: ${{ steps.setup-firefox.outputs.firefox-path }}
+        run: npm run test:extension-e2e
+
+      - name: Upload extension E2E screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-e2e-screenshots
+          path: target/extension-e2e
+          if-no-files-found: ignore

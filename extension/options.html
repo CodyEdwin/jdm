@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JDM — Extension Options</title>
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="page-header">
+        <div class="brand">
+          <img src="icons/icon-96.png" alt="" width="46" height="46" />
+          <div>
+            <div class="brand-title">JDM Browser Integration</div>
+            <div class="brand-sub">Connect Firefox to Java Download Manager</div>
+          </div>
+        </div>
+        <span id="statusPill" class="pill pill-neutral status-pill">Checking…</span>
+      </header>
+
+      <section class="status-banner" aria-live="polite">
+        <div class="status-copy">
+          <div id="statusTitle" class="status-title">Looking for JDM…</div>
+          <div id="statusDetail" class="status-detail">Checking whether the desktop app is running.</div>
+        </div>
+        <div class="status-actions">
+          <button id="testButton" class="btn btn-secondary btn-sm" type="button">Test connection</button>
+        </div>
+      </section>
+
+      <div class="grid">
+        <div class="column">
+          <section class="card">
+            <h2>Pair with JDM</h2>
+            <p class="card-sub">
+              In the JDM desktop app open <strong>Settings → Browser integration</strong>, click
+              <strong>Copy pairing code</strong>, then paste the code below. Pairing transfers the local API port
+              and your private access token.
+            </p>
+            <label class="field-label" for="pairingCode">Pairing code</label>
+            <textarea
+              id="pairingCode"
+              class="textarea mono"
+              rows="3"
+              placeholder="JDM1.…"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+            ></textarea>
+            <p class="field-hint">The code starts with JDM1. and never leaves your computer.</p>
+            <div class="actions">
+              <button id="pairButton" class="btn btn-primary" type="button">Pair &amp; save</button>
+              <button id="clearButton" class="btn btn-ghost" type="button">Clear pairing</button>
+            </div>
+            <div id="pairFeedback" class="notice feedback hidden" role="status"></div>
+
+            <details class="manual">
+              <summary>Manual connection settings</summary>
+              <div class="manual-grid">
+                <div>
+                  <label class="field-label" for="portInput">Port</label>
+                  <input id="portInput" class="input" type="number" min="1" max="65535" step="1" autocomplete="off" />
+                </div>
+                <div>
+                  <label class="field-label" for="tokenInput">API token</label>
+                  <input
+                    id="tokenInput"
+                    class="input mono"
+                    type="text"
+                    spellcheck="false"
+                    autocomplete="off"
+                    autocapitalize="off"
+                  />
+                </div>
+              </div>
+              <button id="manualSaveButton" class="btn btn-secondary btn-sm" type="button">Save manual settings</button>
+              <div id="manualFeedback" class="notice feedback hidden" role="status"></div>
+            </details>
+          </section>
+
+          <section class="card">
+            <h2>How it works</h2>
+            <ol class="steps">
+              <li>
+                <strong>Captured downloads</strong>
+                <span
+                  >When a download starts, Firefox pauses it and the extension hands the URL, cookies and referrer to
+                  JDM. Once JDM accepts it, the browser copy is cancelled and JDM takes over with parallel connections
+                  and resume support.</span
+                >
+              </li>
+              <li>
+                <strong>Never lose a download</strong>
+                <span
+                  >If JDM is closed or cannot be reached, the browser download is resumed automatically, exactly as if
+                  the extension were not installed.</span
+                >
+              </li>
+              <li>
+                <strong>Manual handoff</strong>
+                <span
+                  >Right-click any link and choose <em>Download with JDM</em>, or open the toolbar popup to send a file
+                  URL.</span
+                >
+              </li>
+              <li>
+                <strong>Private by design</strong>
+                <span
+                  >The extension only talks to <code>127.0.0.1</code> with your personal token. No analytics, no remote
+                  servers, no browsing history collection.</span
+                >
+              </li>
+            </ol>
+          </section>
+        </div>
+
+        <div class="column">
+          <section class="card">
+            <h2>Behaviour</h2>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Automatic capture</div>
+                <div class="setting-desc">Hand new Firefox downloads to JDM as soon as they start.</div>
+              </div>
+              <label class="switch" title="Toggle automatic capture">
+                <input id="autoCaptureToggle" type="checkbox" aria-label="Automatic capture" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Failure notifications</div>
+                <div class="setting-desc">Tell me when JDM is unreachable and Firefox had to keep the download.</div>
+              </div>
+              <label class="switch" title="Toggle failure notifications">
+                <input id="notifyToggle" type="checkbox" aria-label="Failure notifications" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div id="prefsFeedback" class="notice notice-success feedback hidden" role="status">Preferences saved.</div>
+            <div class="notice notice-info" style="margin-top: 14px">
+              Preferences are saved automatically. Turn off automatic capture to use JDM only from the context menu
+              and popup.
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Quick checklist</h2>
+            <p class="card-sub" style="margin-bottom: 0">
+              The JDM desktop app must be running for captures to work. The browser bridge listens only on
+              <code>127.0.0.1</code>; if you change its port or regenerate the token in JDM, paste a fresh pairing code
+              here.
+            </p>
+          </section>
+        </div>
+      </div>
+
+      <footer class="page-footer">
+        <span id="versionLabel">JDM Firefox extension</span>
+        <span>JDM — Java Download Manager · local-first and open source</span>
+      </footer>
+    </main>
+    <script src="core.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>
