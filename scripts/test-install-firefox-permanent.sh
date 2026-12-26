@@ -46,11 +46,13 @@ grep -q 'browser.startup.homepage' "$PROFILE/user.js" || fail "existing user.js 
 grep -q 'xpinstall.signatures.required", false' "$PROFILE/user.js" || fail "signature pref missing"
 echo "  PASS install copies XPI, backs up touched files (owner-only) and appends prefs"
 
-# 2. Running the installer twice must not duplicate the prefs block.
+# 2. Running the installer twice must not duplicate the prefs block or grow blank lines.
+BLANKS_FIRST="$(grep -c '^$' "$PROFILE/user.js" || true)"
 JDM_BACKUP_DIR="$TMP/backup2" "$INSTALLER" --profile "$PROFILE" --xpi "$XPI" --firefox-bin "$TMP/firefox-dev" > /dev/null
 [ "$(grep -c 'BEGIN JDM PERMANENT EXTENSION' "$PROFILE/user.js")" = "1" ] || fail "prefs block was duplicated"
 [ "$(grep -c 'browser.startup.homepage' "$PROFILE/user.js")" = "1" ] || fail "existing prefs content was duplicated"
-echo "  PASS reinstall is idempotent"
+[ "$(grep -c '^$' "$PROFILE/user.js" || true)" = "$BLANKS_FIRST" ] || fail "reinstall changed the number of blank lines"
+echo "  PASS reinstall is idempotent (no duplicate prefs or blank-line growth)"
 
 # 3. A standard release Firefox version must be refused for an unsigned XPI.
 BEFORE="$(sha256sum "$PROFILE/user.js" | cut -d' ' -f1)"
@@ -147,7 +149,18 @@ printf '%s' "$OUT" | grep -q 'symlink' || fail "symlink refusal message missing"
 [ -L "$PROFILE_SYMLINK/user.js" ] || fail "symlinked user.js was replaced"
 grep -q 'keep.me' "$TMP/linked-user.js" || fail "symlink target was modified"
 [ ! -e "$PROFILE_SYMLINK/extensions/jdm@codyedwin.dev.xpi" ] || fail "XPI copied despite symlinked user.js"
-echo "  PASS malformed and symlinked user.js are refused without changing the profile"
+
+PROFILE_DIRPREFS="$TMP/profile-dir-prefs"
+mkdir -p "$PROFILE_DIRPREFS/user.js"
+set +e
+OUT="$("$INSTALLER" --profile "$PROFILE_DIRPREFS" --xpi "$XPI" --firefox-bin "$TMP/firefox-dev" 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" != "0" ] || fail "installer should refuse a directory named user.js"
+printf '%s' "$OUT" | grep -q 'not a regular file' || fail "non-regular user.js message missing"
+[ -d "$PROFILE_DIRPREFS/user.js" ] || fail "non-regular user.js was removed"
+[ ! -e "$PROFILE_DIRPREFS/extensions/jdm@codyedwin.dev.xpi" ] || fail "XPI copied despite non-regular user.js"
+echo "  PASS malformed, symlinked and non-regular user.js are refused without changing the profile"
 
 # 9. Unsigned installs require --firefox-bin; signed installs do not.
 PROFILE_NOBIN="$TMP/profile-no-bin"

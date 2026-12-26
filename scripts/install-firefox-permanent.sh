@@ -132,6 +132,10 @@ ensure_regular_user_js() {
     echo "error: $USER_JS is a symlink. The installer will not replace it; use a regular user.js file or manage the JDM prefs block manually." >&2
     exit 1
   fi
+  if [ -e "$USER_JS" ] && [ ! -f "$USER_JS" ]; then
+    echo "error: $USER_JS exists but is not a regular file. Move it aside or manage the JDM prefs block manually." >&2
+    exit 1
+  fi
 }
 
 validate_prefs_block() {
@@ -201,7 +205,9 @@ write_prefs_block() {
   validate_prefs_block
   strip_prefs_block
   {
-    if [ -s "$USER_JS" ]; then echo; fi
+    # Add a separator unless the file is empty or already ends with a blank line,
+    # so repeated installs/uninstalls do not accumulate blank lines.
+    if [ -s "$USER_JS" ] && [ -n "$(tail -n 1 "$USER_JS")" ]; then echo; fi
     echo "$BLOCK_BEGIN"
     echo 'user_pref("xpinstall.signatures.required", false);'
     echo 'user_pref("xpinstall.whitelist.required", false);'
